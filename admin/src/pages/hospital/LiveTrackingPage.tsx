@@ -24,7 +24,7 @@ import {
   Timeline,
   Txt,
 } from "@/components/ui";
-import { fetchLive } from "@/services/portal";
+import { fetchLive, fetchSessionTracking } from "@/services/portal";
 import type { LiveSession } from "@/types/portal";
 import {
   FreshnessCaption,
@@ -59,6 +59,24 @@ export function HospitalLiveTrackingPage() {
     queryFn: fetchLive,
     refetchInterval: LIVE_REFRESH,
   });
+
+  // M26: trail + destination + route for the selected session (same
+  // endpoint the admin LiveMap uses; server scopes it to this hospital).
+  const tracking = useQuery({
+    queryKey: ["hospital", "tracking", selectedId],
+    queryFn: () => fetchSessionTracking(selectedId as string),
+    enabled: selectedId !== null,
+    retry: false,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+  });
+  const selectedTrail = (tracking.data?.trail ?? []).map(
+    (p) => [p.latitude, p.longitude] as [number, number],
+  );
+  const selectedRoute = (tracking.data?.route ?? []).map(
+    (p) => [p.latitude, p.longitude] as [number, number],
+  );
+  const selectedDest = tracking.data?.destination ?? null;
 
   const sessions = live.data?.items ?? [];
   const selected: LiveSession | null =
@@ -206,6 +224,15 @@ export function HospitalLiveTrackingPage() {
           <MapView
             ariaLabel="Live positions of your ambulances"
             dots={dots}
+            trail={selectedId ? selectedTrail : undefined}
+            destination={
+              selectedId
+                ? selectedDest
+                  ? { ...selectedDest, label: selectedDest.name }
+                  : null
+                : undefined
+            }
+            route={selectedId ? selectedRoute : undefined}
             center={
               selected?.latest_gps
                 ? [selected.latest_gps.latitude, selected.latest_gps.longitude]
@@ -258,6 +285,36 @@ export function HospitalLiveTrackingPage() {
                     />
                   </div>
                 </>
+              )}
+            </Card>
+
+            <Card style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <Txt muted style={{ fontSize: 12, textTransform: "uppercase", fontWeight: 600 }}>
+                Route &amp; Destination
+              </Txt>
+              {tracking.isError ? (
+                <Txt muted>
+                  Trail and route are unavailable right now — showing the
+                  latest GPS only.
+                </Txt>
+              ) : tracking.data ? (
+                <>
+                  <Txt>
+                    {selectedDest
+                      ? `Destination: ${selectedDest.name ?? "hospital"} (${selectedDest.latitude.toFixed(5)}, ${selectedDest.longitude.toFixed(5)})`
+                      : "Destination not reported for this session"}
+                  </Txt>
+                  <Txt muted>
+                    {selectedTrail.length > 0
+                      ? `Trail: ${selectedTrail.length} GPS points shown. `
+                      : "No trail points reported yet. "}
+                    {tracking.data.routeAvailable && selectedRoute.length >= 2
+                      ? "Route to destination shown."
+                      : "Live route unavailable — showing GPS trail only."}
+                  </Txt>
+                </>
+              ) : (
+                <Txt muted>Loading route…</Txt>
               )}
             </Card>
 

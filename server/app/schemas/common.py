@@ -140,6 +140,16 @@ class JunctionPatchIn(BaseModel):
     is_active: bool | None = None
 
 
+class ApproachPatchIn(BaseModel):
+    """PATCH /junctions/{jid}/approaches/{direction} — correct one approach's
+    heading window / entry point (ADMIN only, M37). Omitted fields unchanged."""
+
+    heading_min: float | None = Field(default=None, ge=0, le=360)
+    heading_max: float | None = Field(default=None, ge=0, le=360)
+    entry_lat: float | None = Field(default=None, ge=-90, le=90)
+    entry_lon: float | None = Field(default=None, ge=-180, le=180)
+
+
 class OverrideIn(BaseModel):
     action: str = Field(pattern="^(FORCE_RELEASE|HOLD|REISSUE)$")
     reason: str = Field(min_length=5, max_length=512)

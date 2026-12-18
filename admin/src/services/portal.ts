@@ -280,6 +280,29 @@ export function patchJunction(
   return request(`/junctions/${jid}`, { method: "PATCH", body });
 }
 
+export function patchApproach(
+  jid: string,
+  direction: string,
+  body: Partial<{
+    heading_min: number;
+    heading_max: number;
+    entry_lat: number;
+    entry_lon: number;
+  }>,
+): Promise<{
+  junction_id: string;
+  direction: string;
+  heading_min: number | null;
+  heading_max: number | null;
+  entry_lat: number | null;
+  entry_lon: number | null;
+}> {
+  return request(`/junctions/${jid}/approaches/${direction}`, {
+    method: "PATCH",
+    body,
+  });
+}
+
 export function deleteJunction(jid: string): Promise<{ deleted: boolean }> {
   return request(`/junctions/${jid}`, { method: "DELETE" });
 }
@@ -450,11 +473,12 @@ export interface SessionTracking {
   trail: TrackingPoint[];
   destination: { latitude: number; longitude: number; name?: string } | null;
   route: TrackingPoint[];
+  routeAvailable: boolean;
 }
 
 /** Pure parser: tolerate trail/gps_trail/points + destination(_hospital) shapes. */
 export function parseSessionTracking(data: unknown): SessionTracking {
-  const empty: SessionTracking = { trail: [], destination: null, route: [] };
+  const empty: SessionTracking = { trail: [], destination: null, route: [], routeAvailable: false };
   if (!data || typeof data !== "object") return empty;
   const d = data as Record<string, unknown>;
   const points = (v: unknown): TrackingPoint[] => {
@@ -511,6 +535,7 @@ export function parseSessionTracking(data: unknown): SessionTracking {
     trail: points(d.trail ?? d.gps_trail ?? d.points ?? d.gps_points),
     destination,
     route: points(d.route ?? d.route_polyline ?? d.polyline),
+    routeAvailable: d.route_available === true || d.routeAvailable === true,
   };
 }
 

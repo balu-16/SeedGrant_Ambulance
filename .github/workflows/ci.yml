@@ -138,6 +138,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run format:check
       - run: npm test
+      - name: Expo export smoke build (M32)
+        run: npx expo export --platform android --output-dir /tmp/expo-export-smoke
       - run: npx playwright install chromium --with-deps
       - run: SCREENSHOT_DIR=test-results/screenshots npm run test:e2e
 

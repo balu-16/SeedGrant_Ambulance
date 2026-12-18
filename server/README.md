@@ -3,7 +3,7 @@
 Central API for ambulance priority. Pis do YOLO/edge decisions locally; backend coordinates.
 
 Data layer: **SQLAlchemy 2.0 async ORM** over `asyncpg` — one `AsyncSession` per request via a
-FastAPI dependency, declarative models in `app/models/` (16 tables, UUID PKs, JSONB payloads),
+FastAPI dependency, declarative models in `app/models/` (20 tables + `alembic_version`, UUID PKs, JSONB payloads),
 schema managed by Alembic (sync `psycopg` URL). The test suite runs on in-memory SQLite, so
 `pytest` needs no live database.
 
@@ -121,7 +121,24 @@ Fail-closed gating: the backend refuses to boot with `DEMO_MODE=1` unless
 (`get_settings` uses `_env_file=None`). The simulator re-validates the same
 gates before seeding or sending anything and never touches push services.
 
-## Migrations (0011–0014)
+## MQTT publisher authentication (M20)
+
+Inbound MQTT telemetry/heartbeat/emergency messages must be HMAC-signed by
+the topic-bound junction's device: `_sig = HMAC-SHA256(key, "topic|kind|" +
+canonical_json(payload without _sig))` where `key` is the hex
+`sha256(device_api_key)` the server stores as `api_key_hash`, and canonical
+JSON is sorted-keys/compact-separators. Unsigned messages, identity-omitting
+messages, and wrongly-signed messages (including asserting another device's
+identity) are rejected wholesale; `_sig` is stripped before storage.
+Reference signer: `raspberryPi/src/cloud.py: sign_mqtt_payload` (the Pi's own
+telemetry/heartbeat travel over HTTP with `X-Device-Api-Key` instead).
+Defense-in-depth at the broker is still required in production: provision
+per-device EMQX usernames whose ACLs allow publishing only to their own
+`junction/{id}/telemetry|heartbeat` topics and subscribing only to their own
+`junction/{id}/command` topic. The signature check authenticates the
+payload; the ACLs limit what a stolen credential can reach.
+
+## Migrations (0011–0016)
 
 - `0011_portal_sessions` — server-side dashboard sessions.
 - `0012_owner_hospital` — `emergency_sessions.owner_hospital_id` ownership
@@ -134,6 +151,12 @@ gates before seeding or sending anything and never touches push services.
   VARCHAR(16) + CHECK constraint (the portal_role_lc ENUM broke every ORM
   INSERT on Postgres; the live Supabase DB never applied 0009 so it never
   surfaced there). `alembic downgrade` reverses it.
+- `0015_model_drift_parity` — model↔migration drift parity (nullable +
+  index/constraint names); on live DBs backfill legacy NULLs first.
+- `0016_enable_rls_public` — enables row-level security on every public
+  table with no permissive policies (deny-by-default for anon/authenticated
+  PostgREST roles; the backend's direct-Postgres owner connection is
+  unaffected). PostgreSQL-only.
 
 Verify on a fresh DB and an upgraded-from-0010 DB before deploying:
 
@@ -145,7 +168,7 @@ alembic downgrade 0010_composite_index_parity && alembic upgrade head
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest          # 164 tests, hermetic SQLite + mock MQTT (no live services)
+.venv/bin/python -m pytest          # 228 tests, hermetic SQLite + mock MQTT (no live services)
 .venv/bin/ruff check app scripts tests
 ```
 

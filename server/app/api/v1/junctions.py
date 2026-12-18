@@ -12,7 +12,7 @@ from app.core.exceptions import Conflict, Forbidden, NotFound
 from app.models.device import Device
 from app.models.emergency import EmergencyCommand, EmergencySession
 from app.models.junction import Approach, Junction
-from app.schemas.common import JunctionIn, JunctionPatchIn, OverrideIn
+from app.schemas.common import ApproachPatchIn, JunctionIn, JunctionPatchIn, OverrideIn
 from app.services import command_service
 from app.services.gps_service import publish_command
 
@@ -204,6 +204,65 @@ async def update_junction(
             "is_active": j.is_active,
             "release_sent": release_sent,
             "release_pending": not release_sent,
+        },
+    }
+
+
+@router.patch("/{jid}/approaches/{direction}")
+async def update_approach(
+    jid: uuid.UUID,
+    direction: str,
+    body: ApproachPatchIn,
+    db=Depends(get_db),
+    user=Depends(require_role("ADMIN")),
+):
+    """Correct one approach's heading window / entry point (M37).
+
+    Approaches are auto-generated at junction creation with standard
+    windows; sites whose real geometry differs must be fixable here
+    without direct DB surgery. Direction matches case-insensitively.
+    """
+    d = direction.upper()
+    if d not in ("NORTH", "SOUTH", "EAST", "WEST"):
+        raise NotFound("Approach not found")
+    j = (
+        await db.execute(select(Junction).where(Junction.id == jid))
+    ).scalar_one_or_none()
+    if not j:
+        raise NotFound("Junction not found")
+    a = (
+        await db.execute(
+            select(Approach).where(
+                Approach.junction_id == j.id, Approach.direction == d
+            )
+        )
+    ).scalar_one_or_none()
+    if not a:
+        raise NotFound("Approach not found")
+    changes: dict = {}
+    for field in ("heading_min", "heading_max", "entry_lat", "entry_lon"):
+        v = getattr(body, field)
+        if v is not None and v != getattr(a, field):
+            changes[field] = {"from": getattr(a, field), "to": v}
+            setattr(a, field, v)
+    if changes:
+        _audit(
+            db,
+            str(user.id),
+            "junction.approach_update",
+            "junctions",
+            {"junction_id": str(j.id), "direction": d, "changes": changes},
+        )
+        await db.commit()
+    return {
+        "success": True,
+        "data": {
+            "junction_id": str(j.id),
+            "direction": a.direction,
+            "heading_min": a.heading_min,
+            "heading_max": a.heading_max,
+            "entry_lat": a.entry_lat,
+            "entry_lon": a.entry_lon,
         },
     }
 

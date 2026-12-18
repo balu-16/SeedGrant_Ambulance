@@ -1235,10 +1235,54 @@ async def counts(db=Depends(get_db), user=Depends(require_any("ADMIN", "HOSPITAL
             jq = jq.where(Junction.id.in_(pids))
         junctions_total = (await db.execute(jq)).scalar_one()
 
+    # pending_commands: unacked commands (PENDING+SENT; ACKNOWLEDGED is
+    # excluded — the device already received it, unlike OPEN_COMMAND_STATUSES
+    # which spans the delivery lifecycle). Scoped like the counts above.
+    _pending_statuses = ("PENDING", "SENT")
+    if role == "hospital":
+        _scope_h = hospital_scope(user)
+        if _scope_h is None:
+            pending_commands = 0
+        else:
+            pending_commands = (
+                await db.execute(
+                    select(func.count())
+                    .select_from(EmergencyCommand)
+                    .join(
+                        EmergencySession,
+                        EmergencyCommand.session_id == EmergencySession.id,
+                    )
+                    .where(
+                        *_owner_scope_conditions(_scope_h),
+                        EmergencyCommand.status.in_(_pending_statuses),
+                    )
+                )
+            ).scalar_one()
+    elif role == "police":
+        pending_commands = (
+            await db.execute(
+                select(func.count())
+                .select_from(EmergencyCommand)
+                .where(
+                    EmergencyCommand.junction_id.in_(pids),
+                    EmergencyCommand.status.in_(_pending_statuses),
+                )
+            )
+        ).scalar_one()
+    else:
+        pending_commands = (
+            await db.execute(
+                select(func.count())
+                .select_from(EmergencyCommand)
+                .where(EmergencyCommand.status.in_(_pending_statuses))
+            )
+        ).scalar_one()
+
     return {
         "success": True,
         "data": {
             "active_emergencies": active_total,
+            "pending_commands": pending_commands,
             "active_by_status": active_by_status,
             "emergencies_total": emergencies_total,
             "devices": devices,

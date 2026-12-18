@@ -27,6 +27,8 @@ redelivery) is delivered again so the Pi can re-ack idempotently.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import queue
 import threading
@@ -37,6 +39,36 @@ from datetime import datetime, timezone
 
 def _iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def mqtt_payload_signature(
+    device_api_key: str, topic: str, kind: str, payload: dict
+) -> str:
+    """HMAC-SHA256 signature the server requires on MQTT ingest (M20).
+
+    Key material is ``sha256(device_api_key)`` hex — exactly the server's
+    stored ``api_key_hash`` — so the raw key is never sent. Message is
+    ``topic|kind|canonical-json(payload sans _sig)`` with sorted keys and
+    compact separators; this must match server ``_mqtt_signature`` byte
+    for byte. The Pi's own telemetry/heartbeat go over authenticated HTTP,
+    so this helper is for MQTT telemetry publishers (e.g. a junction
+    controller publishing ``junction/{id}/telemetry`` directly).
+    """
+    key = hashlib.sha256(device_api_key.encode()).hexdigest()
+    body = {k: v for k, v in payload.items() if k != "_sig"}
+    msg = f"{topic}|{kind}|".encode() + json.dumps(
+        body, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
+    return hmac.new(key.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def sign_mqtt_payload(
+    payload: dict, device_api_key: str, topic: str, kind: str
+) -> dict:
+    """Return a copy of ``payload`` with a valid ``_sig`` field attached."""
+    signed = dict(payload)
+    signed["_sig"] = mqtt_payload_signature(device_api_key, topic, kind, payload)
+    return signed
 
 
 class Command:

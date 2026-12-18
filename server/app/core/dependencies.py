@@ -75,6 +75,9 @@ async def get_current_user(
             raise Unauthorized("Token revoked — please log in again")
     # Tokens with neither sid nor ver (legacy/unit-minted) keep working; all
     # server-issued login/refresh access tokens now carry `ver`.
+    # SUNSET: such tokens can only be pre-fix mints and die within
+    # ACCESS_TOKEN_EXPIRE_MINUTES of deploy — remove this fallthrough once
+    # no pre-fix tokens can remain (one TTL window after the ver rollout).
     return user
 
 

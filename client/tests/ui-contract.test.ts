@@ -84,8 +84,10 @@ test("notification pref defaults are enabled and partial-safe", () => {
   assert.equal(prefs.officer_override, false);
   assert.equal(prefs.session_started, true);
   assert.deepEqual(Object.keys(prefs).sort(), [
+    "junction_crossed",
     "officer_override",
     "priority_granted",
+    "priority_requested",
     "session_ended",
     "session_started",
   ]);

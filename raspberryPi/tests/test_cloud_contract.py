@@ -13,7 +13,7 @@ PI = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PI / "src"))
 sys.path.insert(0, str(PI / "config"))
 
-from cloud import CloudClient, Command  # noqa: E402
+from cloud import CloudClient, Command, mqtt_payload_signature, sign_mqtt_payload  # noqa: E402
 
 
 def _settings(**kw):
@@ -197,3 +197,30 @@ def test_send_failures_return_false_not_silent(monkeypatch):
     assert c.send_telemetry({"x": 1}) is False
     assert c.send_detections([{"vehicle_class": "car"}]) is False
     assert c.send_heartbeat({"at": "t"}) is False
+
+
+def test_mqtt_payload_signature_matches_server_algorithm():
+    # Independent recomputation of the server's _mqtt_signature spec:
+    # key = sha256(raw device api key) hex; msg = topic|kind|canonical json.
+    import hashlib
+    import hmac
+
+    topic = "junction/j1/telemetry"
+    payload = {"junction_id": "j1", "state": "ok", "n": 3}
+    key = hashlib.sha256("key-1".encode()).hexdigest()
+    msg = f"{topic}|telemetry|".encode() + json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
+    expected = hmac.new(key.encode(), msg, hashlib.sha256).hexdigest()
+    assert mqtt_payload_signature("key-1", topic, "telemetry", payload) == expected
+    signed = sign_mqtt_payload(payload, "key-1", topic, "telemetry")
+    assert signed["_sig"] == expected
+    assert signed["state"] == "ok"
+    # re-signing a signed payload is idempotent (body excludes _sig)
+    assert sign_mqtt_payload(signed, "key-1", topic, "telemetry")["_sig"] == expected
+    # wrong key / wrong topic produce different signatures
+    assert mqtt_payload_signature("other", topic, "telemetry", payload) != expected
+    assert (
+        mqtt_payload_signature("key-1", "junction/j2/telemetry", "telemetry", payload)
+        != expected
+    )

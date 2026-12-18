@@ -87,6 +87,7 @@ export function MapView({
   recenterKey,
   trail,
   destination,
+  route,
 }: {
   dots: MapDot[];
   center?: [number, number];
@@ -99,6 +100,8 @@ export function MapView({
   trail?: readonly [number, number][];
   /** Destination hospital marker (M26), rendered as a labelled square. */
   destination?: { latitude: number; longitude: number; label?: string } | null;
+  /** Planned route polyline to the destination (M26), rendered amber. */
+  route?: readonly [number, number][];
 }) {
   return (
     <MapContainer
@@ -117,6 +120,9 @@ export function MapView({
     >
       <OlaBasemap />
       <Recenter lat={center[0]} lng={center[1]} recenterKey={recenterKey} />
+      {route && route.length >= 2 ? (
+        <Polyline positions={[...route]} color="#D97706" weight={3} opacity={0.9} />
+      ) : null}
       {trail && trail.length >= 2 ? (
         <Polyline positions={[...trail]} color="#1475FF" weight={3} opacity={0.85} />
       ) : null}

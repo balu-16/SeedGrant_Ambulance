@@ -1,4 +1,7 @@
 import asyncio
+import hashlib
+import hmac
+import json
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -40,6 +43,22 @@ except Exception:
     pass
 
 log = get_logger("lifespan")
+
+
+def _mqtt_signature(api_key_hash: str, topic: str, kind: str, payload: dict) -> str:
+    """HMAC-SHA256 over ``topic|kind|canonical-json(payload sans _sig)``.
+
+    The key is the topic-bound device's stored ``api_key_hash``
+    (``sha256(device_api_key)`` hex), which the Pi/publisher can reproduce
+    from its raw DEVICE_API_KEY without ever sending the key itself.
+    Canonical JSON: sorted keys, compact separators — publishers must use
+    exactly this (see raspberryPi cloud.sign_mqtt_payload).
+    """
+    body = {k: v for k, v in payload.items() if k != "_sig"}
+    msg = f"{topic}|{kind}|".encode() + json.dumps(
+        body, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
+    return hmac.new(api_key_hash.encode(), msg, hashlib.sha256).hexdigest()
 
 
 async def _ingest_mqtt_message(topic: str, payload: dict) -> None:
@@ -115,6 +134,22 @@ async def _ingest_mqtt_message(topic: str, payload: dict) -> None:
                     topic_junction=str(jid),
                 )
                 return
+            # M20: authenticate the publisher cryptographically. The
+            # topic-bound device's key digest signs topic|kind|payload;
+            # unsigned messages (including identity-omitting ones) and
+            # wrongly-signed ones (including asserting the victim's
+            # identity without its key) are rejected wholesale. The _sig
+            # field is stripped before storage. Broker per-device ACLs
+            # remain recommended defense-in-depth (see server README).
+            _sig = payload.get("_sig")
+            if not isinstance(_sig, str) or not hmac.compare_digest(
+                _sig, _mqtt_signature(dev.api_key_hash, topic, kind, payload)
+            ):
+                log.warning(
+                    "mqtt_unsigned_or_bad_signature", topic=topic, kind=kind
+                )
+                return
+            payload = {k: v for k, v in payload.items() if k != "_sig"}
             now = datetime.now(UTC)
             if kind == "telemetry":
                 db.add(Telemetry(junction_id=jid, device_id=dev.id, payload=payload))

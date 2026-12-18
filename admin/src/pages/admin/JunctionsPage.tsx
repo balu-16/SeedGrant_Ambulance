@@ -10,17 +10,17 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { createJunction, deleteJunction, getJunction, listJunctions, overrideJunction, patchJunction } from "@/services/portal";
-import type { JunctionSummary, OverrideResult } from "@/types/portal";
+import { createJunction, deleteJunction, getJunction, listJunctions, overrideJunction, patchApproach, patchJunction } from "@/services/portal";
+import type { JunctionApproach, JunctionSummary, OverrideResult } from "@/types/portal";
 import { ApiError } from "@/services/api";
 import { Badge, Card, ConfirmDialog, Drawer, Empty, Field, PageHeader, Table, Txt, type TableColumn } from "@/components/ui";
 import { errMsg, shortId, timelineTone } from "@/pages/admin/shared";
 import {
   ErrorCard,
-  KVList,
   LoadingBlock,
   MiniButton,
 } from "@/pages/admin/widgets";
+import { usePortalStatus } from "@/pages/shared/freshness";
 import "@/pages/admin/admin.css";
 
 type OverrideAction = "FORCE_RELEASE" | "HOLD" | "REISSUE";
@@ -188,6 +188,9 @@ function JunctionConsole({ junction }: { junction: JunctionSummary }) {
     queryFn: () => getJunction(junction.id),
   });
 
+  const portalStatus = usePortalStatus();
+  const manualControlsOff = portalStatus.data?.manual_controls === false;
+
   const [reason, setReason] = useState("");
   const [reasonErr, setReasonErr] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -233,14 +236,20 @@ function JunctionConsole({ junction }: { junction: JunctionSummary }) {
         ) : (detail.data?.approaches.length ?? 0) === 0 ? (
           <Txt muted>No approaches configured for this junction.</Txt>
         ) : (
-          <KVList
-            entries={(detail.data?.approaches ?? []).map((a) => [
-              a.direction,
-              a.heading_min != null && a.heading_max != null
-                ? `heading ${a.heading_min}° – ${a.heading_max}°`
-                : "any heading",
-            ])}
-          />
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <Txt muted>
+              Approaches are auto-created with standard heading windows.
+              Correct a window or entry point here when the real site
+              geometry differs.
+            </Txt>
+            {(detail.data?.approaches ?? []).map((a) => (
+              <ApproachEditForm
+                key={`${a.direction}-${a.heading_min}-${a.heading_max}-${a.entry_lat}-${a.entry_lon}`}
+                junctionId={junction.id}
+                approach={a}
+              />
+            ))}
+          </div>
         )}
       </Card>
 
@@ -253,6 +262,10 @@ function JunctionConsole({ junction }: { junction: JunctionSummary }) {
           audit-logged with your account. Acknowledgement means the device
           received the command — not that the signal changed.
         </Txt>
+        {manualControlsOff ? (
+          <Txt muted>Manual overrides are available in demo mode only.</Txt>
+        ) : (
+          <>
         <Field
           label="Reason (min 5 characters)"
           icon="edit_note"
@@ -287,6 +300,8 @@ function JunctionConsole({ junction }: { junction: JunctionSummary }) {
             onClick={() => send("REISSUE")}
           />
         </div>
+          </>
+        )}
         {err && (
           <div className="admin-inline-error" role="alert" style={{ marginTop: 10 }}>
             {err}
@@ -365,6 +380,115 @@ function JunctionConsole({ junction }: { junction: JunctionSummary }) {
         </Card>
       )}
     </>
+  );
+}
+
+function ApproachEditForm({
+  junctionId,
+  approach,
+}: {
+  junctionId: string;
+  approach: JunctionApproach;
+}) {
+  const qc = useQueryClient();
+  const [headingMin, setHeadingMin] = useState(
+    approach.heading_min != null ? String(approach.heading_min) : "",
+  );
+  const [headingMax, setHeadingMax] = useState(
+    approach.heading_max != null ? String(approach.heading_max) : "",
+  );
+  const [entryLat, setEntryLat] = useState(
+    approach.entry_lat != null ? String(approach.entry_lat) : "",
+  );
+  const [entryLon, setEntryLon] = useState(
+    approach.entry_lon != null ? String(approach.entry_lon) : "",
+  );
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body: Partial<{
+        heading_min: number;
+        heading_max: number;
+        entry_lat: number;
+        entry_lon: number;
+      }> = {};
+      const num = (label: string, raw: string): number | undefined => {
+        if (!raw.trim()) return undefined;
+        const v = Number(raw);
+        if (!Number.isFinite(v)) throw new Error(`${label} must be a number.`);
+        return v;
+      };
+      const hMin = num("Heading min", headingMin);
+      const hMax = num("Heading max", headingMax);
+      const eLat = num("Entry latitude", entryLat);
+      const eLon = num("Entry longitude", entryLon);
+      if (hMin !== undefined && (hMin < 0 || hMin > 360))
+        throw new Error("Heading min must be between 0 and 360.");
+      if (hMax !== undefined && (hMax < 0 || hMax > 360))
+        throw new Error("Heading max must be between 0 and 360.");
+      if (eLat !== undefined && (eLat < -90 || eLat > 90))
+        throw new Error("Entry latitude must be between -90 and 90.");
+      if (eLon !== undefined && (eLon < -180 || eLon > 180))
+        throw new Error("Entry longitude must be between -180 and 180.");
+      if (hMin !== undefined && hMin !== approach.heading_min)
+        body.heading_min = hMin;
+      if (hMax !== undefined && hMax !== approach.heading_max)
+        body.heading_max = hMax;
+      if (eLat !== undefined && eLat !== approach.entry_lat)
+        body.entry_lat = eLat;
+      if (eLon !== undefined && eLon !== approach.entry_lon)
+        body.entry_lon = eLon;
+      if (Object.keys(body).length === 0)
+        throw new Error("No changes to save.");
+      return patchApproach(junctionId, approach.direction, body);
+    },
+    onSuccess: () => {
+      setMsg("Saved.");
+      void qc.invalidateQueries({ queryKey: ["admin", "junction", junctionId] });
+      void qc.invalidateQueries({ queryKey: ["admin", "junctions"] });
+    },
+    onError: (e) => setMsg(errMsg(e)),
+  });
+
+  return (
+    <div>
+      <Txt as="div" style={{ fontWeight: 600, marginBottom: 6 }}>
+        {approach.direction}
+      </Txt>
+      <Field
+        label="Heading min (°)"
+        value={headingMin}
+        onChange={(e) => setHeadingMin(e.target.value)}
+        placeholder="e.g. 300"
+      />
+      <Field
+        label="Heading max (°)"
+        value={headingMax}
+        onChange={(e) => setHeadingMax(e.target.value)}
+        placeholder="e.g. 60"
+      />
+      <Field
+        label="Entry latitude"
+        value={entryLat}
+        onChange={(e) => setEntryLat(e.target.value)}
+        placeholder="Leave blank to keep current"
+      />
+      <Field
+        label="Entry longitude"
+        value={entryLon}
+        onChange={(e) => setEntryLon(e.target.value)}
+        placeholder="Leave blank to keep current"
+      />
+      {msg ? <Txt muted>{msg}</Txt> : null}
+      <div style={{ marginTop: 8 }}>
+        <MiniButton
+          title="Save"
+          loading={save.isPending}
+          onClick={() => save.mutate()}
+        />
+      </div>
+    </div>
   );
 }
 

@@ -49,6 +49,7 @@ describe("parseSessionTracking (M26)", () => {
       trail: [],
       destination: null,
       route: [],
+      routeAvailable: false,
     });
   });
 });
@@ -93,6 +94,6 @@ describe("withNotificationDefaults (M12)", () => {
     const prefs = withNotificationDefaults({ officer_override: false });
     expect(prefs.officer_override).toBe(false);
     expect(prefs.session_started).toBe(true);
-    expect(Object.keys(prefs)).toHaveLength(4);
+    expect(Object.keys(prefs)).toHaveLength(6);
   });
 });

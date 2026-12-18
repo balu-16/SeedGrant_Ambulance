@@ -323,6 +323,9 @@ function SessionDetail({ session }: { session: LiveSession }) {
   const trail = (tracking.data?.trail ?? []).map(
     (p) => [p.latitude, p.longitude] as [number, number],
   );
+  const route = (tracking.data?.route ?? []).map(
+    (p) => [p.latitude, p.longitude] as [number, number],
+  );
   const dest = tracking.data?.destination ?? null;
   return (
     <>
@@ -394,6 +397,9 @@ function SessionDetail({ session }: { session: LiveSession }) {
                 style={{ height: "100%", width: "100%" }}
               >
                 <OlaBasemap />
+                {route.length >= 2 ? (
+                  <Polyline positions={route} color="#D97706" weight={3} opacity={0.9} />
+                ) : null}
                 {trail.length >= 2 ? (
                   <Polyline positions={trail} color="#1475FF" weight={3} opacity={0.85} />
                 ) : null}
@@ -428,8 +434,11 @@ function SessionDetail({ session }: { session: LiveSession }) {
                   ? `Trail: ${trail.length} GPS points shown. `
                   : "No trail points reported yet. "}
                 {dest
-                  ? `Destination: ${dest.name ?? "hospital"} (${dest.latitude.toFixed(5)}, ${dest.longitude.toFixed(5)}).`
-                  : "Destination not reported for this session."}
+                  ? `Destination: ${dest.name ?? "hospital"} (${dest.latitude.toFixed(5)}, ${dest.longitude.toFixed(5)}). `
+                  : "Destination not reported for this session. "}
+                {tracking.data.routeAvailable && route.length >= 2
+                  ? "Route to destination shown."
+                  : "Live route unavailable — showing GPS trail only."}
               </Txt>
             ) : null}
           </>

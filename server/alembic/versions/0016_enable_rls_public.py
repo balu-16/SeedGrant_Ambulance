@@ -24,6 +24,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
+    if op.get_bind().dialect.name != "postgresql":
+        return  # RLS is PostgreSQL-only; non-Postgres harnesses skip.
     op.execute(
         """
         DO $$
@@ -43,6 +45,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if op.get_bind().dialect.name != "postgresql":
+        return  # RLS is PostgreSQL-only; non-Postgres harnesses skip.
     op.execute(
         """
         DO $$

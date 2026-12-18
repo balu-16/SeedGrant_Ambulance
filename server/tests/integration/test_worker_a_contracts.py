@@ -178,6 +178,7 @@ async def test_timeline_pagination_and_counts(
     assert c.status_code == 200, c.text
     cdata = c.json()["data"]
     assert cdata["active_emergencies"] >= 1
+    assert isinstance(cdata["pending_commands"], int) and cdata["pending_commands"] >= 0
     assert isinstance(cdata["active_by_status"], dict)
 
 
@@ -252,14 +253,47 @@ async def test_mqtt_binding_mismatch_rejected(db_factory, junction, device, monk
     async with db_factory() as s:
         rows = (await s.execute(select(Telemetry))).scalars().all()
         assert rows == []
-    # matching binding ingest works
-    await _ingest_mqtt_message(
-        f"junction/{jid}/telemetry",
-        {"junction_id": jid, "state": "ok"},
+    # matching binding + valid signature ingest works; sig stripped at rest
+    from app.core.dependencies import hash_api_key
+    from app.main import _mqtt_signature
+
+    topic = f"junction/{jid}/telemetry"
+    body = {"junction_id": jid, "state": "ok"}
+    body["_sig"] = _mqtt_signature(
+        hash_api_key(device["api_key"]), topic, "telemetry", body
     )
+    await _ingest_mqtt_message(topic, body)
     async with db_factory() as s:
         rows = (await s.execute(select(Telemetry))).scalars().all()
         assert len(rows) == 1
+        assert "_sig" not in rows[0].payload
+
+
+async def test_mqtt_unsigned_and_wrong_signature_rejected(
+    db_factory, junction, device, monkeypatch
+):
+    import app.db.session as session_mod
+    from app.main import _ingest_mqtt_message
+    from app.models.device import Telemetry
+
+    jid = junction["id"]
+    monkeypatch.setattr(session_mod, "get_session_factory", lambda: db_factory)
+    topic = f"junction/{jid}/telemetry"
+    # unsigned, identity omitted entirely -> rejected (omission bypass closed)
+    await _ingest_mqtt_message(topic, {"state": "no-identity"})
+    # asserts the victim device's identity but carries no valid signature
+    await _ingest_mqtt_message(
+        topic,
+        {"device_id": device["device_id"], "junction_id": jid, "state": "spoof"},
+    )
+    # signed with the wrong key -> rejected
+    await _ingest_mqtt_message(
+        topic,
+        {"junction_id": jid, "state": "wrong-key", "_sig": "0" * 64},
+    )
+    async with db_factory() as s:
+        rows = (await s.execute(select(Telemetry))).scalars().all()
+        assert rows == []
 
 
 # ---- M8: seed gate ------------------------------------------------------------------
@@ -310,3 +344,60 @@ async def test_prod_disables_docs_and_rejects_bad_host(monkeypatch):
             assert "frame-ancestors" in ok.headers.get("content-security-policy", "")
     finally:
         get_settings.cache_clear()
+
+
+# ---- M37: approaches editable ---------------------------------------------------
+
+
+async def test_approach_patch_editable(client, admin, driver):
+    r = await client.post(
+        "/api/v1/junctions",
+        json={
+            "name": "Approach Test Jct",
+            "latitude": 17.4,
+            "longitude": 78.4,
+            "radius_m": 300,
+        },
+        headers=admin["headers"],
+    )
+    assert r.status_code == 200, r.text
+    jid = r.json()["data"]["id"]
+
+    p = await client.patch(
+        f"/api/v1/junctions/{jid}/approaches/north",
+        json={"heading_min": 310, "entry_lat": 17.41},
+        headers=admin["headers"],
+    )
+    assert p.status_code == 200, p.text
+    data = p.json()["data"]
+    assert data["direction"] == "NORTH"
+    assert data["heading_min"] == 310
+    assert data["entry_lat"] == 17.41
+
+    g = await client.get(f"/api/v1/junctions/{jid}", headers=admin["headers"])
+    assert g.status_code == 200, g.text
+    north = [
+        a for a in g.json()["data"]["approaches"] if a["direction"] == "NORTH"
+    ][0]
+    assert north["heading_min"] == 310
+
+    bad = await client.patch(
+        f"/api/v1/junctions/{jid}/approaches/northwest",
+        json={"heading_min": 1},
+        headers=admin["headers"],
+    )
+    assert bad.status_code == 404
+
+    oor = await client.patch(
+        f"/api/v1/junctions/{jid}/approaches/NORTH",
+        json={"heading_min": 400},
+        headers=admin["headers"],
+    )
+    assert oor.status_code == 422
+
+    forb = await client.patch(
+        f"/api/v1/junctions/{jid}/approaches/NORTH",
+        json={"heading_min": 1},
+        headers=driver["headers"],
+    )
+    assert forb.status_code == 403

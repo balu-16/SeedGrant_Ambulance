@@ -43,6 +43,8 @@ import {
   backendPatient,
   backendStart,
   backendStop,
+  backendCancel,
+  backendHeartbeat,
   apiMyAmbulance,
   driverEventFromCommand,
   subscribeEmergencyEvents,
@@ -439,6 +441,15 @@ export default function HomeScreen() {
     // geofence/priority engine on what we send, so a fabricated fix could
     // trigger signal-priority commands at the wrong junction. Skip posting
     // while GPS is unusable and surface the weak-GPS state in the footer.
+    // M22: periodic heartbeat exercises the server heartbeat contract
+    // (session liveness without fabricating GPS freshness), including
+    // while GPS is unusable. Fire-and-forget: the GPS-post path surfaces
+    // terminal session states and connection errors to the footer.
+    const hbNow = Date.now();
+    if (hbNow - lastHeartbeatAtRef.current >= 30000) {
+      lastHeartbeatAtRef.current = hbNow;
+      void backendHeartbeat(backendSessionId).catch(() => {});
+    }
     if (!gpsUsable || liveFresh === null) return;
     // Throttle: GPS fires ~every 3s; skip if the previous POST is still
     // in-flight or finished <2.5s ago (prevents overlapping/out-of-order fixes
@@ -568,6 +579,7 @@ export default function HomeScreen() {
   const startingRef = useRef(false);
   const gpsPostInFlightRef = useRef(false);
   const lastGpsPostAtRef = useRef(0);
+  const lastHeartbeatAtRef = useRef(0);
   // Hospital picker (GET /hospitals, free-text fallback) + destination coords.
   const [hospitalOptions, setHospitalOptions] = useState<
     {
@@ -939,14 +951,17 @@ export default function HomeScreen() {
       }
     })();
   };
-  const stop = async () => {
+  const endConfirmed = async (via: "stop" | "cancel") => {
     if (stopPending) return;
     setStopPending(true);
     setStopError(false);
     try {
       if (backendSessionId) {
         const sid = backendSessionId;
-        const result = await backendStop(sid);
+        const result =
+          via === "cancel"
+            ? await backendCancel(sid, { falseAlarm: true })
+            : await backendStop(sid);
         if (result.release_pending) {
           // The session is terminal in the database, but the junction may
           // still be holding priority. Keep the local emergency visible and
@@ -973,6 +988,7 @@ export default function HomeScreen() {
       setStopPending(false);
     }
   };
+  const stop = () => void endConfirmed("stop");
   // If the app unmounts mid-session (logout tears down the tabs, or the root
   // layout is disposed), end the backend session so it cannot outlive the
   // app. No-op when stop()/logout() already ended it.
@@ -1458,6 +1474,14 @@ export default function HomeScreen() {
               loading={dialog === "stop" && stopPending}
               onPress={dialog === "start" ? start : stop}
             />
+            {dialog === "stop" && backendSessionId ? (
+              <Button
+                title="False Alarm — Cancel Emergency"
+                tone="quiet"
+                loading={stopPending}
+                onPress={() => void endConfirmed("cancel")}
+              />
+            ) : null}
             <Button
               title="Cancel"
               tone="quiet"

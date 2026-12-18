@@ -1,6 +1,6 @@
 # Ambulance Driver (`client/` — Expo app in the SeedGrant monorepo)
 
-An Android-first Expo SDK 57 frontend for the ambulance component of the Edge-AI Adaptive Traffic Management System. Seven screens reproduce the supplied `../reference/` designs. The app requires a backend link for real login — set `EXPO_PUBLIC_API_URL` to the bare backend origin (e.g. `https://seedgrant-backend.onrender.com`, **no** `/api/v1` suffix; the client appends it). Without it the app shows an "App not configured" screen and login refuses.
+An Android-first Expo SDK 57 frontend for the ambulance component of the Edge-AI Adaptive Traffic Management System. Seven screens (see `client/docs/` for the verification notes). The app requires a backend link for real login — set `EXPO_PUBLIC_API_URL` to the bare backend origin (e.g. `https://seedgrant-backend.onrender.com`, **no** `/api/v1` suffix; the client appends it). Without it the app shows an "App not configured" screen and login refuses.
 
 ## Run
 
@@ -13,6 +13,10 @@ npm start
 ```
 
 Scan the Metro QR code with a compatible Android Expo Go installation. With an Android SDK and an emulator or USB-connected device available, run `npm run android`. Use `npm run web` for a browser preview. Expo development loading needs access to Metro; after loading, application workflows work offline. An installed standalone Android build bundles the JavaScript and assets.
+
+**Development builds on a physical device:** the `development` profile in `eas.json` sets `EXPO_PUBLIC_API_URL=http://localhost:8000`, which only works on an emulator or with `adb reverse tcp:8000 tcp:8000` over USB. For a Wi-Fi device, change that profile's env value to your PC's LAN address (e.g. `http://192.168.1.20:8000`) before building.
+
+**Fresh-clone Android builds need `google-services.json`:** copy it to `client/google-services.json` (gitignored — never commit it) from Firebase console → Project settings → Your apps → Android app, before `npm run android` or any EAS Android build. Without it the Android build fails on a fresh clone; push delivery (FCM via Expo Push Service) also depends on it.
 
 ## Local mock credentials
 

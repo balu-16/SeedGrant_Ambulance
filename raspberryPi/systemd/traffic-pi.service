@@ -2,13 +2,15 @@
 Description=SeedGrant traffic edge controller
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 WorkingDirectory=/opt/seedgrant/raspberryPi/src
 EnvironmentFile=/opt/seedgrant/raspberryPi/.env
 ExecStart=/opt/seedgrant/.venv/bin/python main.py
-Restart=always
+Restart=on-failure
 RestartSec=5
 
 [Install]

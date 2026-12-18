@@ -357,6 +357,28 @@ export async function backendHistory(params?: {
   return request<BackendHistoryItem[]>(`/emergencies/history${suffix}`);
 }
 
+export async function backendCancel(
+  sessionId: string,
+  opts?: { falseAlarm?: boolean },
+): Promise<{
+  status: string;
+  release_sent?: boolean;
+  release_pending?: boolean;
+}> {
+  // M22: driver-declared cancel / false alarm — distinct terminal route from
+  // a normal stop (audit distinguishes emergency.cancel vs .false_alarm).
+  const route = opts?.falseAlarm ? "false-alarm" : "cancel";
+  const result = await request<{
+    status: string;
+    release_sent?: boolean;
+    release_pending?: boolean;
+  }>(`/emergencies/${sessionId}/${route}`, { method: "POST" });
+  if (activeBackendSessionId === sessionId && result.release_pending !== true) {
+    activeBackendSessionId = null;
+  }
+  return result;
+}
+
 export async function backendHeartbeat(
   sessionId: string,
 ): Promise<{ status: string }> {

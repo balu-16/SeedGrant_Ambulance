@@ -125,6 +125,16 @@ export const NOTIFICATION_PREF_OPTIONS: readonly {
     detail: "When a junction receives or acknowledges a priority request.",
   },
   {
+    key: "priority_requested",
+    label: "Priority requested",
+    detail: "When an emergency sends a priority request to a junction.",
+  },
+  {
+    key: "junction_crossed",
+    label: "Junction crossed",
+    detail: "When an ambulance crosses a junction during an emergency.",
+  },
+  {
     key: "officer_override",
     label: "Officer overrides",
     detail: "When an officer holds or releases priority manually.",
