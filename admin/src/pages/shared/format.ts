@@ -8,8 +8,9 @@ import type { TimelineItem } from "@/components/ui";
 
 const DASH = "—";
 
-/** Bengaluru center — fallback when a junction has no coordinates. */
-export const DEFAULT_CENTER: [number, number] = [12.9716, 77.5946];
+/** Serving-region center (Hyderabad) — the single fallback when a
+ * junction/session has no coordinates yet, shared by every map surface. */
+export const DEFAULT_CENTER: [number, number] = [17.385, 78.4868];
 
 export function fmtDateTime(iso: string | null | undefined): string {
   if (!iso) return DASH;

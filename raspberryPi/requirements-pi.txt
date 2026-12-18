@@ -8,5 +8,9 @@ paho-mqtt>=1.6
 httpx>=0.27
 python-dotenv>=1.0
 pyyaml>=6.0
+# Optional GPIO backend (real Pi hardware only; NOT installable on x86):
+# RPi.GPIO>=0.7.1   # provides the RPi.GPIO module gpio_actuator drives lamps through
+# Without it (or without controller.gpio_pins below) the Pi runs the
+# log-only actuator and honestly reports gpio_applied=false.
 # dev/test only (laptop):
 pytest>=8.0

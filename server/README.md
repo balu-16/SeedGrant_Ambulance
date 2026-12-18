@@ -168,7 +168,7 @@ alembic downgrade 0010_composite_index_parity && alembic upgrade head
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest          # 228 tests, hermetic SQLite + mock MQTT (no live services)
+.venv/bin/python -m pytest          # 229 tests, hermetic SQLite + mock MQTT (no live services)
 .venv/bin/ruff check app scripts tests
 ```
 

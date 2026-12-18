@@ -4,15 +4,87 @@
  * Notification preferences land with the realtime phase.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/app/auth-context";
 import { currentNavItem, type PortalRole } from "@/app/nav";
 import { useLocation } from "react-router-dom";
-import { Card, Empty, PageHeader, SectionTitle, Txt } from "@/components/ui";
-import { listHospitals } from "@/services/portal";
+import { Button, Card, Empty, Field, PageHeader, SectionTitle, Txt } from "@/components/ui";
+import { listHospitals, patchMyHospital } from "@/services/portal";
+import type { Hospital } from "@/types/portal";
 import { Loading, InlineError } from "@/pages/shared/bits";
 import { PasswordCard } from "@/pages/shared/PasswordCard";
 import { NotificationPrefsCard } from "@/pages/shared/NotificationPrefsCard";
+
+function HospitalProfileForm({ hospital }: { hospital: Hospital }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(hospital.name);
+  const [address, setAddress] = useState(hospital.address ?? "");
+  const [phone, setPhone] = useState(hospital.phone ?? "");
+  const [lat, setLat] = useState(
+    hospital.latitude != null ? String(hospital.latitude) : "",
+  );
+  const [lng, setLng] = useState(
+    hospital.longitude != null ? String(hospital.longitude) : "",
+  );
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body: Partial<{
+        name: string;
+        address: string;
+        phone: string;
+        latitude: number;
+        longitude: number;
+      }> = {};
+      if (name.trim() && name.trim() !== hospital.name) body.name = name.trim();
+      if (address.trim() !== (hospital.address ?? "")) body.address = address.trim();
+      if (phone.trim() !== (hospital.phone ?? "")) body.phone = phone.trim();
+      const num = (label: string, raw: string) => {
+        if (!raw.trim()) return undefined;
+        const v = Number(raw);
+        if (!Number.isFinite(v)) throw new Error(`${label} must be a number.`);
+        return v;
+      };
+      const la = num("Latitude", lat);
+      const lo = num("Longitude", lng);
+      if (la !== undefined && (la < -90 || la > 90))
+        throw new Error("Latitude must be between -90 and 90.");
+      if (lo !== undefined && (lo < -180 || lo > 180))
+        throw new Error("Longitude must be between -180 and 180.");
+      if (la !== undefined && la !== hospital.latitude) body.latitude = la;
+      if (lo !== undefined && lo !== hospital.longitude) body.longitude = lo;
+      if (Object.keys(body).length === 0) throw new Error("No changes to save.");
+      return patchMyHospital(body);
+    },
+    onSuccess: () => {
+      setMsg("Saved.");
+      void qc.invalidateQueries({ queryKey: ["hospitals"] });
+    },
+    onError: (e) =>
+      setMsg(e instanceof Error ? e.message : "Could not save — try again."),
+  });
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 8 }}>
+      <Txt style={{ fontWeight: 600, fontSize: 14 }}>Edit profile</Txt>
+      <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+      <Field label="Address" value={address} onChange={(e) => setAddress(e.target.value)} />
+      <Field label="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+      <Field label="Latitude" value={lat} onChange={(e) => setLat(e.target.value)} placeholder="Leave blank to keep current" />
+      <Field label="Longitude" value={lng} onChange={(e) => setLng(e.target.value)} placeholder="Leave blank to keep current" />
+      {msg ? <Txt muted>{msg}</Txt> : null}
+      <div>
+        <Button
+          title={save.isPending ? "Saving…" : "Save profile"}
+          onClick={() => save.mutate()}
+          disabled={save.isPending}
+        />
+      </div>
+    </div>
+  );
+}
 
 export function HospitalSettingsPage() {
   const { user } = useAuth();
@@ -77,8 +149,10 @@ export function HospitalSettingsPage() {
             </div>
           ))}
           <Txt muted style={{ fontSize: 12 }}>
-            Profile details are managed by the SeedGrant administrator.
+            You can update your hospital&apos;s contact details and location
+            below — changes save to your own hospital only.
           </Txt>
+          <HospitalProfileForm hospital={hospital} />
         </Card>
       )}
 

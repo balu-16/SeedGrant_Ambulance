@@ -44,19 +44,6 @@ def check_style_limit(user_id: str) -> int | None:
     return None
 
 
-def try_acquire_asset_slot() -> bool:
-    """Non-blocking acquisition; True if slot taken."""
-    # asyncio.Semaphore has _value but we use locked() to avoid private API
-    # in a robust way: try to acquire with no wait.
-    if _asset_semaphore.locked():
-        return False
-    # locked() false means at least one slot free; acquire synchronously
-    # without awaiting would require hack; instead we rely on locked check
-    # and schedule acquisition in async context. For sync caller we provide
-    # async helper below. This sync helper is best-effort for ordering.
-    return not _asset_semaphore.locked()
-
-
 async def acquire_asset_slot(timeout: float = 0.0) -> bool:
     """Try to acquire one in-flight asset slot.
 

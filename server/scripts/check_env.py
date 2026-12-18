@@ -31,12 +31,11 @@ def main() -> int:
         warnings.append("SUPABASE_URL empty — REST features disabled, direct Postgres only.")
     if s.SUPABASE_ANON_KEY.startswith("PASTE_") or not s.SUPABASE_ANON_KEY:
         warnings.append("SUPABASE_ANON_KEY not set — only needed for Supabase REST/mobile later.")
-    need(
-        "SUPABASE_SERVICE_ROLE_KEY",
-        s.SUPABASE_SERVICE_ROLE_KEY,
-        "Dashboard → API → service_role (server only).",
-        secret=True,
-    )
+    if not s.SUPABASE_SERVICE_ROLE_KEY or s.SUPABASE_SERVICE_ROLE_KEY.startswith("PASTE_"):
+        warnings.append(
+            "SUPABASE_SERVICE_ROLE_KEY not set — unused at runtime "
+            "(direct Postgres only); set only if a future REST feature needs it."
+        )
     need("JWT_SECRET", s.JWT_SECRET, "Run: openssl rand -hex 32.", secret=True)
     if len(s.JWT_SECRET) < 32:
         errors.append("JWT_SECRET must be >= 32 chars.")

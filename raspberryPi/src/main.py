@@ -11,8 +11,8 @@ Startup order (fail-fast, never silently healthy):
   4. Cloud identity (DEVICE_API_KEY) unset -> LOCAL-ONLY degraded run:
      inference + controller still run, nothing is uploaded, exit 3 on
      shutdown (never exit 0 as if healthy — see M33). The systemd unit uses
-     Restart=always, so exit 3 shows up as a failed/degraded service in
-     journalctl instead of a clean success.
+     Restart=on-failure with start limits, so exit 3 shows up as a
+     failed/degraded service in journalctl instead of a clean success.
 
 Per cycle (run_loop):
   drain commands -> act on each -> ack AFTER acting (failed acks are logged
@@ -194,11 +194,13 @@ def create_camera_sources(block: dict, factory=None) -> tuple[dict, list[str]]:
 # --------------------------------------------------------------------------
 
 class LoggingActuator:
-    """Default actuator: there is no GPIO backend in this repo, so it logs
-    the decision and reports applied=False. Telemetry/heartbeat carry that
-    flag verbatim — a dashboard must never be told a physical signal ran
-    when it did not. Inject a real GPIO-backed actuator via factory to
-    change this honestly."""
+    """Log-only actuator: logs the decision and reports applied=False.
+
+    The real GPIO backend lives in gpio_actuator.py (created by main()
+    via create_actuator when pins/library are present); this class remains
+    the run_loop default for injected/test setups. Telemetry/heartbeat
+    carry the applied flag verbatim — a dashboard must never be told a
+    physical signal ran when it did not."""
 
     name = "none"
 
@@ -485,6 +487,15 @@ def main(settings=None, *, detector_factory=None, source_factory=None,
             yellow_s=float(cparams.get("yellow_s", 4)),
         )
 
+        if actuator is None:
+            try:
+                from gpio_actuator import create_actuator
+
+                actuator = create_actuator(settings, block)
+            except Exception as e:
+                print(f"[pi] FATAL: GPIO actuator unavailable: {e}", flush=True)
+                return EXIT_FATAL
+
         if not settings.device_api_key:
             print("[pi] DEGRADED: DEVICE_API_KEY unset — cloud upload "
                   "disabled, local control continues (exit will be "
@@ -514,6 +525,12 @@ def main(settings=None, *, detector_factory=None, source_factory=None,
                   f"(exit {code})", flush=True)
         return code
     finally:
+        _cleanup = getattr(actuator, "cleanup", None)
+        if callable(_cleanup):
+            try:
+                _cleanup()
+            except Exception:
+                pass
         if cloud is not None:
             cloud.stop()
         for src in sources.values():

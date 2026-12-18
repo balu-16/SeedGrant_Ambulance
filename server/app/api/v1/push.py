@@ -71,6 +71,8 @@ async def list_push(
     db=Depends(get_db),
     user=Depends(get_current_user),
 ):
+    """Caller's own registered push subscriptions (ops/debug read; the
+    driver app registers tokens via POST /push/register and never lists)."""
     rows = (
         (
             await db.execute(

@@ -114,12 +114,22 @@ async def resolve_player_ids(db, user_id) -> list[str]:
     return [r.player_id for r in rows]
 
 
+def _push_data(event_key: str | None, session_id=None) -> dict:
+    """Payload context the client routes on (G2): tap/inbox deep-linking needs
+    type/event_key (+ session_id when the emitter knows it) in content.data."""
+    data = {"type": event_key or "", "event_key": event_key or ""}
+    if session_id:
+        data["session_id"] = str(session_id)
+    return data
+
+
 def schedule_push(
     player_ids: list[str],
     user_id: str,
     title: str,
     message: str,
     event_key: str | None = None,
+    session_id=None,
 ) -> None:
     """Fire-and-forget push for the GPS hot path.
 
@@ -128,7 +138,9 @@ def schedule_push(
     task so a slow/hanging push endpoint can never add latency to the 1 Hz
     safety-critical GPS fix. Never raises.
     """
-    task = asyncio.create_task(_deliver_push(player_ids, user_id, title, message, event_key))
+    task = asyncio.create_task(
+        _deliver_push(player_ids, user_id, title, message, event_key, session_id=session_id)
+    )
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
 
@@ -143,7 +155,7 @@ def _split_ids(player_ids: list[str]) -> tuple[list[str], list[str]]:
 
 
 async def _send_expo_or_log(
-    player_ids: list[str], user_id: str, title: str, message: str
+    player_ids: list[str], user_id: str, title: str, message: str, data: dict | None = None
 ) -> dict:
     result = await get_notifier().send(title, message, player_ids=player_ids, user_id=user_id)
     expo_ids, other_ids = _split_ids(player_ids)
@@ -157,7 +169,7 @@ async def _send_expo_or_log(
         try:
             from app.services.push_sender import send_expo_push
 
-            result = {**result, "expo": await send_expo_push(expo_ids, title, message)}
+            result = {**result, "expo": await send_expo_push(expo_ids, title, message, data=data)}
         except Exception as e:
             log.warning("expo_push_skipped", error=str(e))
     return result
@@ -169,6 +181,7 @@ async def _deliver_push(
     title: str,
     message: str,
     event_key: str | None = None,
+    session_id=None,
 ) -> None:
     try:
         if event_key is not None:
@@ -183,14 +196,16 @@ async def _deliver_push(
                         event_key=event_key,
                     )
                     return
-        result = await _send_expo_or_log(player_ids, user_id, title, message)
+        result = await _send_expo_or_log(
+            player_ids, user_id, title, message, data=_push_data(event_key, session_id)
+        )
         log.info("notify_user", user_id=user_id, title=title, result=str(result)[:200])
     except Exception as e:
         log.error("notify_user_failed", user_id=user_id, error=str(e))
 
 
 async def notify_user(
-    db, user_id, title: str, message: str, event_key: str | None = None
+    db, user_id, title: str, message: str, event_key: str | None = None, session_id=None
 ) -> dict:
     """Awaited push (start/stop flows). Never raises."""
     try:
@@ -198,7 +213,9 @@ async def notify_user(
             log.info("notify_muted_by_pref", user_id=str(user_id), event_key=event_key)
             return {"ok": True, "muted": True}
         player_ids = await resolve_player_ids(db, user_id)
-        result = await _send_expo_or_log(player_ids, str(user_id), title, message)
+        result = await _send_expo_or_log(
+            player_ids, str(user_id), title, message, data=_push_data(event_key, session_id)
+        )
         log.info("notify_user", user_id=str(user_id), title=title, result=str(result)[:200])
         return result
     except Exception as e:

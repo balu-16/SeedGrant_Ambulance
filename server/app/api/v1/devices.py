@@ -107,6 +107,10 @@ async def telemetry(body: TelemetryIn, db=Depends(get_db), dev: Device = Depends
 async def junction_state(
     jid: uuid.UUID, db=Depends(get_db), _=Depends(require_role("ADMIN"))
 ):
+    """Ops/debug shortcut: latest telemetry payload for one junction.
+
+    Portal screens use /admin/live + /telemetry; this stays as a tested
+    ops read (deep-check G5: intentional ops-API, no screen caller)."""
     t = (
         await db.execute(
             select(Telemetry)

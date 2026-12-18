@@ -1,6 +1,8 @@
 # One folder serves every junction. Copy a block per junction; the Pi
 # selects its block via JUNCTION_ID in .env. Camera indices are the
 # /dev/videoN numbers on THAT Pi (verify with v4l2-ctl --list-devices).
+# OPERATOR: set roi + counting_line per camera for production counting —
+# empty [] means whole-frame counting (less accurate, by design fallback).
 junctions:
   BENZ-CIRCLE:
     cameras:
@@ -26,3 +28,12 @@ controller:
   max_green_s: 60
   yellow_s: 4
   smoothing_window_s: 5
+  # Signal lamps (BCM pin numbers per approach). Uncomment and set real
+  # pins to drive hardware via RPi.GPIO; absent/empty = log-only actuator
+  # (decisions telemetered, gpio_applied=false). GPIO_BACKEND=gpio in .env
+  # makes missing pins/library a startup failure instead of log-only.
+  # gpio_pins:
+  #   NORTH: {red: 17, yellow: 27, green: 22}
+  #   SOUTH: {red: 5, yellow: 6, green: 13}
+  #   EAST:  {red: 19, yellow: 26, green: 20}
+  #   WEST:  {red: 16, yellow: 12, green: 25}

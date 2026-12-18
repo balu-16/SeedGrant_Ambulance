@@ -39,6 +39,9 @@ class Settings:
     # Path to junctions.yaml (relative to PI_ROOT unless absolute); the Pi
     # selects its block by junction_id.
     junctions_config: str = "config/junctions.yaml"
+    # Signal actuator backend: auto (GPIO when pins+library present, else
+    # log-only), gpio (required; fatal when unavailable), log (never drive).
+    gpio_backend: str = "auto"
     # Bounded command-dedupe memory (oldest keys evicted beyond this).
     dedupe_max_size: int = 512
     backend_url: str = "http://localhost:8000"
@@ -65,6 +68,7 @@ def load_settings() -> Settings:
         device_api_key=g("DEVICE_API_KEY", ""),
         device_id=g("DEVICE_ID", ""),
         junctions_config=g("JUNCTIONS_CONFIG", "config/junctions.yaml"),
+        gpio_backend=g("GPIO_BACKEND", "auto"),
         dedupe_max_size=int(g("DEDUPE_MAX_SIZE", "512")),
         backend_url=g("BACKEND_URL", "http://localhost:8000"),
         mqtt_broker_url=g("MQTT_BROKER_URL", "mqtt://localhost:1883"),

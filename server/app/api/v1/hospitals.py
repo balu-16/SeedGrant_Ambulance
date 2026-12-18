@@ -1,4 +1,9 @@
-"""Driver-facing hospital picker (free-text fallback stays valid)."""
+"""Driver-facing hospital picker (free-text fallback stays valid).
+
+Surface notes (deep-check G5): ``GET /{hid}`` is the by-id read used for
+picker restore/ops tooling; ``PATCH /mine`` is hospital self-service edit,
+wired in the hospital portal Settings page.
+"""
 
 import uuid
 

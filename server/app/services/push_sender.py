@@ -26,8 +26,8 @@ def is_expo_token(token: str) -> bool:
     return token.startswith("ExponentPushToken[") and token.endswith("]")
 
 
-def build_message(token: str, title: str, body: str) -> dict:
-    return {
+def build_message(token: str, title: str, body: str, data: dict | None = None) -> dict:
+    msg: dict = {
         "to": token,
         "title": title,
         "body": body,
@@ -35,6 +35,12 @@ def build_message(token: str, title: str, body: str) -> dict:
         "priority": "high",
         "channelId": "default",
     }
+    if data:
+        # Client tap/inbox routing reads content.data (type/event_key/
+        # session_id) — without it every real push lands on the default
+        # home screen with no session linkage (deep-check G2).
+        msg["data"] = data
+    return msg
 
 
 async def _send_chunk(messages: list[dict]) -> list[dict]:
@@ -55,7 +61,9 @@ async def _send_chunk(messages: list[dict]) -> list[dict]:
     return data if isinstance(data, list) else []
 
 
-async def send_expo_push(tokens: list[str], title: str, body: str) -> dict:
+async def send_expo_push(
+    tokens: list[str], title: str, body: str, data: dict | None = None
+) -> dict:
     """Send to Expo Push Tokens only (others are skipped, not failed).
 
     Returns {"ok", "sent", "skipped", "errors"} — never raises.
@@ -64,7 +72,7 @@ async def send_expo_push(tokens: list[str], title: str, body: str) -> dict:
     skipped = len(tokens) - len(targets)
     sent, errors = 0, 0
     try:
-        messages = [build_message(t, title, body) for t in targets]
+        messages = [build_message(t, title, body, data=data) for t in targets]
         for i in range(0, len(messages), MAX_CHUNK):
             for ticket in await _send_chunk(messages[i : i + MAX_CHUNK]):
                 if isinstance(ticket, dict) and ticket.get("status") == "ok":

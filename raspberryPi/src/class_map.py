@@ -33,10 +33,3 @@ _RAW_TO_PROJECT: dict[str, str] = {
 def map_to_project(detector_name: str) -> str | None:
     """Map a raw detector label to a project vehicle_class, or None to ignore."""
     return _RAW_TO_PROJECT.get(detector_name.strip().lower())
-
-
-def project_name_for_id(detector_id: int, names: list[str] | None = None) -> str | None:
-    names = names if names is not None else BMD45_CLASS_NAMES
-    if 0 <= detector_id < len(names):
-        return map_to_project(names[detector_id])
-    return None

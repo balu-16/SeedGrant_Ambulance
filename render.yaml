@@ -42,3 +42,15 @@ services:
         sync: false
       - key: MQTT_PASSWORD
         sync: false
+      # Ola Maps (server-side only; maps stay disabled until the key +
+      # ENABLED=true are set in the Render dashboard).
+      - key: OLA_MAPS_PROJECT_ID
+        sync: false
+      - key: OLA_MAPS_API_KEY
+        sync: false
+      - key: OLA_MAPS_CLIENT_ID
+        sync: false
+      - key: OLA_MAPS_CLIENT_SECRET
+        sync: false
+      - key: OLA_MAPS_ENABLED
+        sync: false

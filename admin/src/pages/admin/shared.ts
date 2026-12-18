@@ -3,7 +3,6 @@
  * refresh always sees component-only modules (lint: only-export-components).
  */
 
-import type { BadgeTone } from "@/components/helpers";
 import { statusTone } from "@/components/helpers";
 
 /** Best-effort human message from an unknown thrown value (ApiError etc). */
@@ -52,15 +51,6 @@ export function fmtDuration(
   const mins = Math.max(0, Math.round((b - a) / 60000));
   if (mins < 60) return `${mins}m`;
   return `${Math.floor(mins / 60)}h ${String(mins % 60).padStart(2, "0")}m`;
-}
-
-/** Portal role → badge tone. */
-export function roleTone(role: string): BadgeTone {
-  const r = role.trim().toLowerCase();
-  if (r === "admin") return "purple";
-  if (r === "hospital") return "green";
-  if (r === "police") return "blue";
-  return "neutral";
 }
 
 /** Status → Timeline dot tone (the Timeline palette has no purple). */

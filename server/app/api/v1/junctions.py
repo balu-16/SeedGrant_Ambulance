@@ -504,7 +504,14 @@ async def override_junction(
                 f"Officer re-requested green for you at {j.name} ({cmd.approach} approach).",
             ),
         }[body.action]
-        await notify_user(db, _sess.driver_id, _copy[0], _copy[1], event_key="officer_override")
+        await notify_user(
+            db,
+            _sess.driver_id,
+            _copy[0],
+            _copy[1],
+            event_key="officer_override",
+            session_id=str(_sess.id),
+        )
 
     def _identity(c) -> dict:
         return {

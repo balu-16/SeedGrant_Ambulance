@@ -59,3 +59,17 @@ async def test_sender_never_raises(monkeypatch):
     monkeypatch.setattr(push_sender, "_send_chunk", boom)
     res = await send_expo_push([REAL], "T", "B")
     assert res["ok"] is False and "error" in res
+
+
+def test_build_message_includes_data():
+    # G2: real pushes must carry data so client tap-routing/session linkage works.
+    m = push_sender.build_message(
+        REAL,
+        "T",
+        "B",
+        data={"type": "session_ended", "event_key": "session_ended", "session_id": "s1"},
+    )
+    assert m["data"]["type"] == "session_ended"
+    assert m["data"]["event_key"] == "session_ended"
+    assert m["data"]["session_id"] == "s1"
+    assert "data" not in push_sender.build_message(REAL, "T", "B")

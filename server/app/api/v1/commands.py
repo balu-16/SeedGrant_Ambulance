@@ -170,6 +170,7 @@ async def ack(
             "Priority request received",
             f"Junction device acknowledged your priority request ({c.approach} approach).",
             event_key="priority_granted",
+            session_id=str(sess.id),
         )
     return {
         "success": True,

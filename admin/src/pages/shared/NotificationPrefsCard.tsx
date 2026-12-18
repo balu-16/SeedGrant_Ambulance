@@ -39,8 +39,10 @@ export function NotificationPrefsCard() {
   return (
     <Card style={{ display: "flex", flexDirection: "column", gap: 10 }}>
       <Txt muted style={{ fontSize: 13 }}>
-        Choose which events notify you. Preferences are stored on your account
-        and enforced when alerts are sent.
+        Choose which events send a push to the driver app on your account.
+        Preferences are stored per account and enforced when alerts are
+        sent. Portal pages themselves show live data in the browser —
+        they are not sent browser pushes.
       </Txt>
       {query.isLoading ? (
         <Loading label="Loading notification preferences" />

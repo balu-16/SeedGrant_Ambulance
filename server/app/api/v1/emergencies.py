@@ -85,6 +85,7 @@ async def start(body: StartEmergencyIn, db=Depends(get_db), user=Depends(get_cur
         "Emergency active",
         f"Ambulance {amb.vehicle_no} emergency started.",
         event_key="session_started",
+        session_id=str(s.id),
     )
     return {
         "success": True,
@@ -130,6 +131,7 @@ async def gps(sid: uuid.UUID, body: GpsIn, db=Depends(get_db), user=Depends(get_
                         "Your emergency session expired from inactivity."
                         " Start a new one when ready.",
                         event_key="session_ended",
+                        session_id=str(s.id),
                     )
             except Exception:
                 pass
@@ -344,6 +346,7 @@ async def current(db=Depends(get_db), user=Depends(get_current_user)):
                     "Emergency timed out",
                     "Your emergency session expired from inactivity. Start a new one when ready.",
                     event_key="session_ended",
+                    session_id=str(s.id),
                 )
         except Exception:
             pass
@@ -389,6 +392,7 @@ async def stop(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_user
         "Emergency ended",
         f"Session {s.id} {s.status.lower()}.",
         event_key="session_ended",
+        session_id=str(s.id),
     )
     return {
         "success": True,
@@ -421,7 +425,12 @@ async def _terminate_session(sid, db, user, *, status: str, audit_action: str, t
     from app.integrations.notify import notify_user
 
     await notify_user(
-        db, s.driver_id, title, f"Session {s.id} {status.lower()}.", event_key="session_ended"
+        db,
+        s.driver_id,
+        title,
+        f"Session {s.id} {status.lower()}.",
+        event_key="session_ended",
+        session_id=str(s.id),
     )
     return {
         "success": True,

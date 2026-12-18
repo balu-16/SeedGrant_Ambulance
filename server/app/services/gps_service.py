@@ -238,6 +238,7 @@ async def process_gps(
                 "Junction crossed",
                 f"Priority released at {j.name}.",
                 event_key="junction_crossed",
+                session_id=str(session.id),
             )
             continue
 
@@ -265,6 +266,7 @@ async def process_gps(
                     "Priority requested",
                     f"Green corridor requested at {j.name} ({approach_dir}).",
                     event_key="priority_requested",
+                    session_id=str(session.id),
                 )
             result_cmd = cmd
 

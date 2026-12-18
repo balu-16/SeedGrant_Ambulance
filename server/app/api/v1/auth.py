@@ -33,6 +33,9 @@ _DUMMY_HASH = hash_password("InvalidCredentialsTiming1!")
 
 @router.post("/register")
 async def register(body: RegisterIn, db=Depends(get_db)):
+    """Driver self-registration for ops/tests. Production accounts are
+    admin-provisioned (portal /admin/users); the driver app intentionally
+    has no register screen (deep-check G5: intentional ops-API)."""
     # public registration is driver-only; admins are created via seed (body.role is ignored)
     try:
         pw_hash = hash_password(body.password)

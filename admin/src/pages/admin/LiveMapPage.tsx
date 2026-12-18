@@ -40,11 +40,11 @@ import {
   StaleBanner,
 } from "@/pages/shared/bits";
 import { isStale, useFreshnessThresholds } from "@/pages/shared/freshness";
+import { DEFAULT_CENTER } from "@/pages/shared/format";
 import "@/pages/admin/admin.css";
 
-// Shared India fallback (same as pages/shared/format DEFAULT_CENTER source).
-// Junctions/sessions with real coords recenter the map; this is last resort.
-const DEFAULT_CENTER: [number, number] = [20.5937, 78.9629];
+// Fallback center comes from shared format DEFAULT_CENTER (single source);
+// junctions/sessions with real coords recenter the map instead.
 
 const junctionIcon = L.divIcon({
   className: "admin-pin",

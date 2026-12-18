@@ -86,6 +86,16 @@ export function listHospitals(): Promise<Hospital[]> {
   return request<Hospital[]>("/admin/hospitals");
 }
 
+export function patchMyHospital(body: Partial<{
+  name: string;
+  address: string;
+  phone: string;
+  latitude: number;
+  longitude: number;
+}>): Promise<{ id: string; name: string }> {
+  return request("/hospitals/mine", { method: "PATCH", body });
+}
+
 export function createHospital(body: {
   name: string;
   address?: string;

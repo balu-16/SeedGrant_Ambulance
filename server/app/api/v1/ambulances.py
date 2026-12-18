@@ -149,6 +149,8 @@ async def my_ambulance(db=Depends(get_db), user=Depends(get_current_user)):
 
 @router.get("/{aid}")
 async def get_amb(aid: uuid.UUID, db=Depends(get_db), user=Depends(require_any("ADMIN", "DRIVER"))):
+    """By-id ambulance read for ops/deep-linking; fleet screens use the
+    list + PATCH endpoints (deep-check G5: intentional ops-API)."""
     a = await get_ambulance(db, aid)
     if not a:
         raise NotFound("Ambulance not found")
