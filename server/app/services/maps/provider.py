@@ -644,9 +644,10 @@ class OlaProvider:
                         from app.services.maps.assets import content_type_for_path
 
                         ctype = content_type_for_path(vetted_path)
-                    enc = resp.headers.get("content-encoding")
-                    if enc is not None:
-                        enc = enc.strip() or None
+                    # httpx decodes transport content-encoding into
+                    # resp.content; forwarding the upstream header would make
+                    # browsers gunzip plain bytes (ERR_CONTENT_DECODING_FAILED
+                    # on gzipped assets like sprite.json). Runtime-verified.
                     logger.info(
                         "maps_provider",
                         operation="assets",
@@ -654,7 +655,7 @@ class OlaProvider:
                         elapsed_ms=int((time.monotonic() - start) * 1000),
                         request_id=request_id,
                     )
-                    return resp.content, ctype, enc
+                    return resp.content, ctype, None
                 if status in (401, 403):
                     logger.warning(
                         "maps_provider",

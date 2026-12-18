@@ -10,11 +10,17 @@ from app.db.base import Base
 
 class User(Base):
     __tablename__ = "users"
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+        comment="auto-generated, leave empty in dashboard",
+    )
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
     role: Mapped[str] = mapped_column(
-        String(16), default="driver", index=True
+        String(16), default="driver", index=True,
+        comment="lowercase: admin|hospital|police|driver (dropdown)",
     )  # admin | hospital | police | driver (lowercase, portal_role_lc ENUM in Postgres)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     refresh_version: Mapped[int] = mapped_column(

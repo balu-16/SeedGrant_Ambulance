@@ -12,7 +12,7 @@ from app.services.maps.provider import (
     ProviderTimeout,
     ProviderUnavailable,
 )
-from app.services.maps.rewriter import rewrite_style
+from app.services.maps.rewriter import filter_missing_source_layers, rewrite_style
 
 FIXTURE_POINTS = [(16.5058, 80.6520), (16.5140, 80.6422), (16.5193, 80.6305)]
 
@@ -434,3 +434,32 @@ def test_rewrite_preserves_sprite_suffix_and_placeholders():
     out = rewrite_style(style)
     expected = "/api/v1/maps/assets/tiles/vector/v1/styles/default-light-standard/sprite"
     assert out["sprite"] == expected
+
+
+def test_filter_missing_source_layers_and_data_tilejson_patterns():
+    # Runtime-verified live mismatch: published style references source-layers
+    # the TileJSONs don't provide (3d_model, landuse); MapLibre aborts on them.
+    style = {
+        "version": 8,
+        "layers": [
+            {"id": "background", "type": "background"},
+            {"id": "landuse", "source": "openmaptiles", "source-layer": "landuse"},
+            {"id": "water", "source": "openmaptiles", "source-layer": "water"},
+            {"id": "3d_model_data", "source": "vectordata", "source-layer": "3d_model"},
+            {"id": "hyper", "source": "vectordata", "source-layer": "hyperchargers"},
+            {"id": "street", "source": "street", "source-layer": "street"},
+        ],
+    }
+    available = {
+        "openmaptiles": {"water", "building"},
+        "vectordata": {"hyperchargers"},
+        "street": {"street"},
+    }
+    out = filter_missing_source_layers(style, available)
+    assert [layer["id"] for layer in out["layers"]] == ["background", "water", "hyper", "street"]
+    # original untouched
+    assert len(style["layers"]) == 6
+    # data TileJSON + data tiles + v1 fonts paths validate (live style shapes)
+    assert validate_asset_path("tiles/vector/v1/data/planet.json")[2] == "tilejson"
+    assert validate_asset_path("tiles/vector/v1/data/planet/14/100/200.pbf")[2] == "tile"
+    assert validate_asset_path("tiles/vector/v1/fonts/Open Sans/0-255.pbf")[2] == "glyph"

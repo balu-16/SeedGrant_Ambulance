@@ -28,7 +28,7 @@ from app.services.maps.provider import (
     ProviderTimeout,
     ProviderUnavailable,
 )
-from app.services.maps.rewriter import rewrite_style, rewrite_tilejson
+from app.services.maps.rewriter import filter_missing_source_layers, rewrite_style, rewrite_tilejson
 
 logger = get_logger("maps")
 router = APIRouter(prefix="/maps", tags=["maps"])
@@ -220,6 +220,54 @@ async def directions_endpoint(
     return {"success": True, "data": result}
 
 
+async def _filter_missing_source_layers(style: dict, provider: OlaProvider, req_id: str) -> dict:
+    """Drop style layers the sources' TileJSONs don't provide (see
+    rewriter.filter_missing_source_layers). Fail-open per source: a TileJSON
+    fetch failure keeps that source's layers unfiltered."""
+    sources = style.get("sources") if isinstance(style, dict) else None
+    if not isinstance(sources, dict):
+        return style
+    prefix = "/api/v1/maps/assets/"
+    available: dict[str, set[str]] = {}
+    for name, src in sources.items():
+        url = src.get("url") if isinstance(src, dict) else None
+        if not isinstance(url, str) or not url.startswith(prefix):
+            continue
+        try:
+            host, vetted, kind = validate_asset_path(url[len(prefix):])
+            if kind != "tilejson":
+                continue
+            content, _ct, _enc = await provider.get_asset(host, vetted, req_id)
+            doc = json.loads(content.decode("utf-8", errors="strict"))
+            ids: set[str] = set()
+            for layer in doc.get("vector_layers", []):
+                if isinstance(layer, dict) and isinstance(layer.get("id"), str):
+                    ids.add(layer["id"])
+            if ids:
+                available[name] = ids
+        except Exception:
+            logger.warning(
+                "maps_api",
+                operation="style_filter",
+                outcome="tilejson_fetch_failed",
+                source=name,
+                request_id=req_id,
+            )
+    if not available:
+        return style
+    filtered = filter_missing_source_layers(style, available)
+    dropped = len(style.get("layers") or []) - len(filtered.get("layers") or [])
+    if dropped:
+        logger.info(
+            "maps_api",
+            operation="style_filter",
+            outcome="dropped_missing_source_layers",
+            dropped=dropped,
+            request_id=req_id,
+        )
+    return filtered
+
+
 @router.get("/style")
 async def style_endpoint(
     request: Request,
@@ -308,7 +356,8 @@ async def style_endpoint(
         )
         raise AppError("Maps unavailable", code="MAPS_UNAVAILABLE", status_code=503)  # noqa: B904
 
-    rewritten = rewrite_style(style)
+    rewritten = rewrite_style(style, base_url=str(request.base_url))
+    rewritten = await _filter_missing_source_layers(rewritten, provider, req_id)
     token = create_map_assets_token(str(user.id))
     expires_at = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
     elapsed = int((time.monotonic() - start) * 1000)

@@ -48,8 +48,14 @@ def rewrite_ola_url(url: str) -> str:
         return url
 
 
-def rewrite_style(style: dict) -> dict:
-    """Return a copy of *style* with Ola URL fields rewritten to the relay."""
+def rewrite_style(style: dict, base_url: str = "") -> dict:
+    """Return a copy of *style* with Ola URL fields rewritten to the relay.
+
+    When ``base_url`` is given (the API's own origin for this request),
+    glyphs/sprite are made absolute: MapLibre validates the sprite URL as
+    absolute before transformRequest applies, so a relative sprite keeps
+    the basemap loading forever with a style error.
+    """
     if not isinstance(style, dict):
         return style
     out = copy.deepcopy(style)
@@ -69,6 +75,43 @@ def rewrite_style(style: dict) -> dict:
         out["glyphs"] = rewrite_ola_url(out["glyphs"])
     if isinstance(out.get("sprite"), str):
         out["sprite"] = rewrite_ola_url(out["sprite"])
+    if base_url:
+        origin = base_url.rstrip("/")
+        for key in ("glyphs", "sprite"):
+            v = out.get(key)
+            if isinstance(v, str) and v.startswith(ASSET_PREFIX + "/"):
+                out[key] = origin + v
+    return out
+
+
+def filter_missing_source_layers(style: dict, available: dict) -> dict:
+    """Drop style layers whose source-layer the source TileJSON lacks.
+
+    The published Ola style references source-layers (e.g. ``3d_model`` on
+    ``vectordata``, ``landuse`` on ``openmaptiles``) that the corresponding
+    TileJSON ``vector_layers`` do not provide; MapLibre aborts the whole
+    style load on the first missing one. ``available`` maps source name ->
+    set of vector_layer ids actually present. Layers without a
+    source-layer (background/raster/geojson) always pass.
+    """
+    if not isinstance(style, dict) or not available:
+        return style
+    layers = style.get("layers")
+    if not isinstance(layers, list):
+        return style
+    out = copy.deepcopy(style)
+    kept = []
+    for lay in layers:
+        if not isinstance(lay, dict):
+            kept.append(lay)
+            continue
+        src = lay.get("source")
+        sl = lay.get("source-layer")
+        avail = available.get(src) if src else None
+        if avail is not None and sl is not None and sl not in avail:
+            continue
+        kept.append(lay)
+    out["layers"] = kept
     return out
 
 

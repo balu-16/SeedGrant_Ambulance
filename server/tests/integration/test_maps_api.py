@@ -396,9 +396,9 @@ async def test_style_returns_grant_and_rewrites(client, driver, admin, monkeypat
     assert src["url"].startswith("/api/v1/maps/assets/")
     assert "{z}" in src["url"] and "{x}" in src["url"] and "{y}" in src["url"]
     assert src["attribution"] == "© Ola Maps"
-    assert style["glyphs"].startswith("/api/v1/maps/assets/fonts/")
+    assert "/api/v1/maps/assets/fonts/" in style["glyphs"]  # absolute: MapLibre requires it
     assert "{fontstack}" in style["glyphs"]
-    assert style["sprite"].startswith("/api/v1/maps/assets/styles/")
+    assert "/api/v1/maps/assets/styles/" in style["sprite"]  # absolute: MapLibre requires it
     # grant
     assert "asset_token" in data and data["asset_token"]
     assert "expires_at" in data

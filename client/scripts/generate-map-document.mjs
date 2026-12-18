@@ -33,11 +33,14 @@ const entryJs = readOrFail(entryPath);
 // Compatible worker policy for pinned maplibre-gl 5.24.1: the UMD bundle
 // self-provisions its worker via `URL.createObjectURL(new Blob(...))`,
 // so workers execute as blob: URLs. The docs require `worker-src 'self'`
-// and `img-src data: blob: 'self'`; we additionally scope connect-src to
-// the SeedGrant base (origin will be apiBase when mounted) and allow blob:
-// for the worker's own messaging without permitting arbitrary hosts.
+// and `img-src data: blob: 'self'`. connect-src additionally allows
+// http:/https:: on native the WebView baseUrl is the API origin ('self'
+// covers it), but the Expo-web srcDoc iframe inherits the app origin, so
+// 'self' alone CSP-blocks tile fetches to the backend (runtime-verified).
+// The scoped asset bearer is only attached to apiBase-prefixed URLs by
+// transformRequestImpl, and the style itself is server-generated.
 const CSP =
-  "default-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob:; connect-src 'self' blob:; worker-src 'self' blob:; font-src 'self' data: blob:; base-uri 'self'; frame-ancestors 'none'; form-action 'none'; object-src 'none';";
+  "default-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob:; connect-src 'self' blob: http: https:; worker-src 'self' blob:; font-src 'self' data: blob:; base-uri 'self'; frame-ancestors 'none'; form-action 'none'; object-src 'none';";
 
 const pageCss = `
 html,body{height:100%;margin:0;padding:0;background:#f2f2f2;overflow:hidden}

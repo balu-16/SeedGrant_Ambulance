@@ -49,20 +49,32 @@
     return url;
   }
 
-  function transformRequestImpl(options) {
-    var raw = options && options.url;
-    if (raw == null || typeof raw !== "string") return options;
+  function transformRequestImpl(optionsOrUrl, resourceType) {
+    // MapLibre v5 calls transformRequest(urlString, resourceType) while
+    // v4 passes a parameters object — support both. Always returning the
+    // raw string (v4 code reading .url off a string) made v5 crash with
+    // "Cannot create property 'type' on string ..." when its ajax layer
+    // tagged the returned parameters. Runtime-verified on Expo web.
+    var isObject = !!optionsOrUrl && typeof optionsOrUrl === "object";
+    var raw = isObject ? optionsOrUrl.url : optionsOrUrl;
+    if (raw == null || typeof raw !== "string") {
+      return isObject ? optionsOrUrl : { url: raw };
+    }
     var url = resolveUrl(raw);
     // Attach scoped bearer only to the configured SeedGrant asset path.
+    var headers = {};
     if (assetToken && apiBase && url.indexOf(apiBase) === 0) {
-      return {
-        url: url,
-        headers: { Authorization: "Bearer " + assetToken },
-      };
+      headers.Authorization = "Bearer " + assetToken;
     }
-    // Still resolve rewritten relative paths against the API base.
-    if (apiBase && url.charAt(0) === "/") return { url: url };
-    return { url: url };
+    var result = { url: url, headers: headers };
+    if (isObject) {
+      // v4: preserve caller fields (type/method/credentials/...) untouched.
+      for (var k in optionsOrUrl) {
+        if (k !== "url" && k !== "headers") result[k] = optionsOrUrl[k];
+      }
+    }
+    void resourceType; // v5 label only; callers tag ajax type on the result.
+    return result;
   }
 
   function ensureRouteSourceAndLayer() {

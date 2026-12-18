@@ -36,6 +36,15 @@ _PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
         _HOST_TILES,
         "tile",
     ),
+    # vector tiles — data-source TileJSON tile urls on the API origin
+    # (rewritten TileJSON points at .../data/<name>/{z}/{x}/{y}.pbf)
+    (
+        re.compile(
+            r"^tiles/vector/v1/data/(?P<name>[a-z0-9_-]{1,64})/(?P<z>\d{1,2})/(?P<x>\d{1,7})/(?P<y>\d{1,7})\.pbf$"
+        ),
+        _HOST_API,
+        "tile",
+    ),
     # glyphs — fixture origin
     (
         re.compile(
@@ -48,6 +57,14 @@ _PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
     (
         re.compile(
             r"^tiles/vector/v1/styles/default-light-standard/fonts/(?P<fontstack>[^/]+)/(?P<range>\d{1,4}-\d{1,4})\.pbf$"
+        ),
+        _HOST_API,
+        "glyph",
+    ),
+    # glyphs — API origin v1 fonts path (rewritten style glyphs template)
+    (
+        re.compile(
+            r"^tiles/vector/v1/fonts/(?P<fontstack>[^/]+)/(?P<range>\d{1,4}-\d{1,4})\.pbf$"
         ),
         _HOST_API,
         "glyph",
@@ -95,6 +112,14 @@ _PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
     ),
     (
         re.compile(r"^tiles/vector/v1/styles/default-light-standard/style\.json$"),
+        _HOST_API,
+        "tilejson",
+    ),
+    # TileJSON documents the published style's sources point at on the API
+    # origin (planet / vectordata / street ...) — runtime-verified missing
+    # pattern: without it every basemap source 404s through the proxy.
+    (
+        re.compile(r"^tiles/vector/v1/data/(?P<name>[a-z0-9_-]{1,64})\.json$"),
         _HOST_API,
         "tilejson",
     ),

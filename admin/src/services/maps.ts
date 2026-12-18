@@ -103,9 +103,38 @@ export function resolveStyleUrls(style: unknown, apiBase: string = API_BASE): St
 export function isAssetRequestUrl(url: string, apiBase: string = API_BASE): boolean {
   const base = apiBase.replace(/\/+$/, "") + "/maps/assets";
   if (url === base || url.startsWith(base + "/")) return true;
-  if (isAbsoluteUrl(url)) return false;
   const assetPath = "/api/v1/maps/assets";
-  return url === assetPath || url.startsWith(assetPath + "/");
+  if (!isAbsoluteUrl(url)) {
+    return url === assetPath || url.startsWith(assetPath + "/");
+  }
+  // Absolute style URLs (sprite/glyphs rewritten server-side to the API
+  // origin) match by pathname — but only from a trusted origin: the
+  // configured API origin, this page's origin, or (dev only) another
+  // loopback origin, since the vite proxy rewrites the style's Host to
+  // the backend-direct localhost:8000. A foreign origin with the same
+  // path must never receive the scoped bearer.
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  const trusted = new Set<string>();
+  const configured = apiOrigin(apiBase);
+  if (configured) trusted.add(configured);
+  const pageOrigin =
+    typeof window !== "undefined" ? (window.location?.origin ?? "") : "";
+  if (pageOrigin) trusted.add(pageOrigin);
+  if (!trusted.has(parsed.origin)) {
+    const loopback = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "::1";
+    const pageHost = typeof window !== "undefined" ? window.location.hostname : "";
+    if (!(loopback(parsed.hostname) && loopback(pageHost) && parsed.protocol === "http:")) {
+      return false;
+    }
+  }
+  const p = parsed.pathname;
+  return p === assetPath || p.startsWith(assetPath + "/") || p === base || p.startsWith(base + "/");
 }
 
 /**
@@ -119,7 +148,14 @@ export function makeTransformRequest(
   apiBase: string = API_BASE,
 ) {
   return (url: string) => {
-    const resolved = resolveAssetUrl(url, apiBase);
+    let resolved = resolveAssetUrl(url, apiBase);
+    // MapLibre fetches tiles/TileJSON inside its Web Worker, where a
+    // relative URL cannot be parsed against the blob: worker base
+    // ("Failed to construct 'Request'") — runtime-verified in Chrome.
+    // Absolutize same-origin asset paths against the page origin.
+    if (resolved.startsWith("/") && typeof window !== "undefined") {
+      resolved = window.location.origin + resolved;
+    }
     const headers: Record<string, string> = {};
     const token = getToken();
     if (token && isAssetRequestUrl(resolved, apiBase)) {
