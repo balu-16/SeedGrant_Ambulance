@@ -463,3 +463,29 @@ def test_filter_missing_source_layers_and_data_tilejson_patterns():
     assert validate_asset_path("tiles/vector/v1/data/planet.json")[2] == "tilejson"
     assert validate_asset_path("tiles/vector/v1/data/planet/14/100/200.pbf")[2] == "tile"
     assert validate_asset_path("tiles/vector/v1/fonts/Open Sans/0-255.pbf")[2] == "glyph"
+
+
+def test_rewrite_style_base_url_absolutizes_sprite_and_glyphs_only():
+    style = {
+        "version": 8,
+        "glyphs": "https://tiles.olakrutrim.com/fonts/{fontstack}/{range}.pbf",
+        "sprite": "https://api.olamaps.io/tiles/vector/v1/styles/default-light-standard/sprite",
+        "sources": {
+            "ola": {
+                "type": "vector",
+                "url": "https://api.olamaps.io/tiles/vector/v1/data/planet.json",
+            }
+        },
+    }
+    out = rewrite_style(style, base_url="https://api.example.com/")
+    assert out["sprite"] == (
+        "https://api.example.com/api/v1/maps/assets/"
+        "tiles/vector/v1/styles/default-light-standard/sprite"
+    )
+    assert out["glyphs"] == "https://api.example.com/api/v1/maps/assets/fonts/{fontstack}/{range}.pbf"
+    # sources stay relative (worker-resolved by clients via transformRequest)
+    assert out["sources"]["ola"]["url"] == "/api/v1/maps/assets/tiles/vector/v1/data/planet.json"
+    # without base_url, sprite/glyphs remain relative rewritten paths
+    rel = rewrite_style(style)
+    assert rel["sprite"].startswith("/api/v1/maps/assets/")
+    assert rel["glyphs"].startswith("/api/v1/maps/assets/")

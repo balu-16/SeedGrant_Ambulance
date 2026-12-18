@@ -78,12 +78,13 @@ export function OlaBasemap() {
   // object) must NOT cancel the in-flight creation or the registered error
   // handlers, hence the ref-based guards instead of an effect-local flag.
   useEffect(() => {
-    const style = styleRef.current;
-    if (!style || layerRef.current || creatingRef.current) return;
     // StrictMode (dev) simulated unmount sets disposedRef=true on the first
-    // mount; refs survive the remount, so reset it or creation aborts
+    // mount; refs survive the remount, so reset it BEFORE the guards below
+    // or an in-flight creation (creatingRef still true) aborts silently
     // forever with no error (perpetual "Loading map basemap...").
     disposedRef.current = false;
+    const style = styleRef.current;
+    if (!style || layerRef.current || creatingRef.current) return;
     creatingRef.current = true;
     void (async () => {
       try {
