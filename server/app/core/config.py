@@ -1,7 +1,7 @@
 import os
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -76,6 +76,13 @@ class Settings(BaseSettings):
     # The Firebase Admin JSON is unused by the app (push goes through Expo);
     # leave empty unless a direct-FCM path is ever implemented.
     FIREBASE_CREDENTIALS_PATH: str = ""
+
+    # ---- Ola Maps ----
+    OLA_MAPS_PROJECT_ID: SecretStr = SecretStr("")
+    OLA_MAPS_API_KEY: SecretStr = SecretStr("")
+    OLA_MAPS_CLIENT_ID: SecretStr = SecretStr("")
+    OLA_MAPS_CLIENT_SECRET: SecretStr = SecretStr("")
+    OLA_MAPS_ENABLED: bool = False
 
     @field_validator("MQTT_PROVIDER")
     @classmethod

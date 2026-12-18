@@ -64,6 +64,7 @@ import {
   formatDistance,
   formatEta,
   type LatLon,
+  type RouteResult,
 } from "@/services/routing";
 import { EMPTY_LOCATION } from "@/services/defaultState";
 import { duration } from "@/utils/format";
@@ -172,6 +173,9 @@ export default function HomeScreen() {
   const [backendError, setBackendError] = useState(false);
   const [stopError, setStopError] = useState(false);
   const [linked, setLinked] = useState(false);
+  // API-recorded hospital for a restored linked session — the persisted
+  // ambulance default can be stale after reinstall/login. Null until reconciled.
+  const [restoredHospital, setRestoredHospital] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     void isBackendLinked().then((v) => {
@@ -191,6 +195,10 @@ export default function HomeScreen() {
         if (cancelled) return;
         if (cur.active) {
           setBackendSessionId(cur.session_id);
+          // Use the API-recorded hospital for a restored session so the
+          // route destination is not guessed from a stale local default.
+          if ("hospital" in cur && cur.hospital)
+            setRestoredHospital(cur.hospital as string);
           if (!hasActiveSession) {
             // The backend is authoritative after local storage loss or a
             // fresh device login: recreate the local shell around the live
@@ -210,6 +218,8 @@ export default function HomeScreen() {
           // "back to normal" state.
           retrackBackendSession(cur.session_id);
           setBackendSessionId(cur.session_id);
+          if ("hospital" in cur && cur.hospital)
+            setRestoredHospital(cur.hospital as string);
           setBackendError(true);
           setStopError(true);
           if (!hasActiveSession) {
@@ -526,18 +536,22 @@ export default function HomeScreen() {
       cancelled = true;
     };
   }, [linked]);
+  const effectiveHospitalName =
+    restoredHospital ?? active?.hospital ?? state.ambulance.hospital;
   const destination: LatLon | null = (() => {
-    const match = hospitalOptions.find(
-      (h) => h.name === (active?.hospital ?? state.ambulance.hospital),
-    );
+    const match = hospitalOptions.find((h) => h.name === effectiveHospitalName);
     if (
       match &&
       typeof match.latitude === "number" &&
-      typeof match.longitude === "number"
+      typeof match.longitude === "number" &&
+      Number.isFinite(match.latitude) &&
+      Number.isFinite(match.longitude) &&
+      !(match.latitude === 0 && match.longitude === 0)
     )
       return { latitude: match.latitude, longitude: match.longitude };
     // No hospital coordinates yet — no route/ETA until one is picked or the
     // backend list loads. Never fall back to fabricated coordinates.
+    // Free-text/unlocated destinations keep their name and show unavailable route.
     return null;
   })();
   const origin: LatLon | null = liveFresh
@@ -548,34 +562,95 @@ export default function HomeScreen() {
           longitude: active.location.longitude,
         }
       : null;
-  // OSRM route/ETA (free, no key). Debounced by tick; null → straight line.
-  // No setState-on-clear: when there is no active session the UI ignores
-  // stale osrm (distanceLabel + route both gate on `active`).
-  const [osrm, setOsrm] = useState<{
-    polyline: LatLon[];
-    distanceM: number;
-    durationS: number;
+  // Ola route/ETA via driver API — computed once in Home and shared with
+  // the card and the route sheet. Uses a fresh usable GPS fix only.
+  const routeOrigin: LatLon | null =
+    gpsLive && gpsUsable && liveFresh
+      ? { latitude: liveFresh.latitude, longitude: liveFresh.longitude }
+      : null;
+  const [route, setRoute] = useState<RouteResult | null>(null);
+  const routeAbortRef = useRef<AbortController | null>(null);
+  const routeSeqRef = useRef(0);
+  const lastRouteRef = useRef<{
+    sessionKey: string;
+    destKey: string;
+    at: number;
   } | null>(null);
   useEffect(() => {
-    if (!origin || !destination || !active) return;
+    // Session end, stale fix, missing destination, or no usable fix clears
+    // ETA/route — navigation is still possible without a route.
+    if (!active || !destination || !routeOrigin) {
+      routeAbortRef.current?.abort();
+      routeAbortRef.current = null;
+      lastRouteRef.current = null;
+      if (route !== null) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setRoute(null);
+      }
+      return;
+    }
+    const sessionKey = `${active.id}:${active.backendSessionId ?? ""}`;
+    const destKey = `${destination.latitude},${destination.longitude}`;
+    const nowAt = Date.now();
+    const last = lastRouteRef.current;
+    if (
+      last &&
+      last.sessionKey === sessionKey &&
+      last.destKey === destKey &&
+      nowAt - last.at < 30_000
+    ) {
+      // Throttled — refresh at most once per 30s in the same session+destination.
+      return;
+    }
+    // New session or effective destination triggers an immediate request.
+    routeAbortRef.current?.abort();
     const ctrl = new AbortController();
-    const t = setTimeout(() => {
-      void fetchRoute(origin, destination, ctrl.signal).then((r) => {
-        if (!ctrl.signal.aborted && r) setOsrm(r);
+    routeAbortRef.current = ctrl;
+    const seq = ++routeSeqRef.current;
+    lastRouteRef.current = { sessionKey, destKey, at: nowAt };
+    void fetchRoute(routeOrigin, destination, ctrl.signal)
+      .then((r) => {
+        if (ctrl.signal.aborted) return;
+        if (routeSeqRef.current !== seq) return;
+        if (routeAbortRef.current !== ctrl) return;
+        // Provider returning no usable route clears ETA/route.
+        setRoute(r);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted && routeSeqRef.current === seq) setRoute(null);
       });
-    }, 800);
     return () => {
-      clearTimeout(t);
-      ctrl.abort();
+      if (routeAbortRef.current === ctrl) {
+        ctrl.abort();
+        routeAbortRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveFixAt, active?.hospital]);
-  const distanceLabel =
-    osrm && active
-      ? `${formatDistance(osrm.distanceM)} · ETA ${formatEta(osrm.durationS)}`
-      : active
-        ? `${active.distanceKm.toFixed(1)} km · GPS ${gpsMode === "live" ? "LIVE" : "NO FIX"}`
-        : "— · Estimated arrival in —";
+  }, [
+    active?.id,
+    active?.backendSessionId,
+    destination?.latitude,
+    destination?.longitude,
+    routeOrigin?.latitude,
+    routeOrigin?.longitude,
+    liveFixAt,
+    gpsLive,
+    gpsUsable,
+  ]);
+  const destinationKey =
+    destination != null
+      ? `${destination.latitude},${destination.longitude}`
+      : null;
+  // Estimated route distance/ETA vs traveled GPS distance are labeled
+  // separately so the driver never confuses them.
+  const estimatedLabel = route
+    ? `${formatDistance(route.distanceM)} · ETA ${formatEta(route.durationS)}`
+    : active
+      ? "— · ETA —"
+      : "— · Estimated arrival in —";
+  const traveledLabel = active
+    ? `${active.distanceKm.toFixed(1)} km traveled`
+    : "";
   const openExternalNav = () => {
     const to = destination
       ? `&to=${destination.latitude}%2C${destination.longitude}`
@@ -659,6 +734,7 @@ export default function HomeScreen() {
             ? { latitude: liveFresh.latitude, longitude: liveFresh.longitude }
             : undefined,
         });
+        setRestoredHospital(null);
         setBackendError(true);
         setDialog(null);
         maybeNotifyContacts();
@@ -679,6 +755,7 @@ export default function HomeScreen() {
                   }
                 : undefined,
             });
+            // backendSessionId already reconciled — keep restored hospital if set.
             setDialog(null);
             maybeNotifyContacts();
             return;
@@ -687,6 +764,9 @@ export default function HomeScreen() {
             const amb = await apiMyAmbulance();
             const s = await backendStart(amb.id, state.ambulance.hospital);
             setBackendSessionId(s.session_id);
+            setRestoredHospital(
+              (s.hospital ?? state.ambulance.hospital) as string | null,
+            );
             dispatch({
               type: "start",
               backendSessionId: s.session_id,
@@ -708,6 +788,7 @@ export default function HomeScreen() {
               const cur = await backendCurrent();
               if (cur.active && cur.session_id) {
                 setBackendSessionId(cur.session_id);
+                if (cur.hospital) setRestoredHospital(cur.hospital as string);
                 dispatch({
                   type: "start",
                   backendSessionId: cur.session_id,
@@ -779,6 +860,9 @@ export default function HomeScreen() {
         setBackendSessionId(null);
         setBackendPriority(null);
       }
+      // Session end clears ETA/route and any restored hospital override —
+      // the next trip will resolve from the ambulance default again.
+      setRestoredHospital(null);
       dispatch({ type: "stop", now: Date.now() });
       setServerEnded(null);
       setDialog(null);
@@ -959,11 +1043,16 @@ export default function HomeScreen() {
               </Txt>
             </Row>
             <Txt style={{ fontSize: 13, fontWeight: "700" }}>
-              {active?.hospital ?? state.ambulance.hospital}
+              {effectiveHospitalName || "No hospital selected"}
             </Txt>
             <Txt muted style={{ fontSize: 10 }}>
-              {active ? `Distance: ${distanceLabel}` : "Distance: — | ETA: —"}
+              {active ? `Estimated: ${estimatedLabel}` : "Distance: — | ETA: —"}
             </Txt>
+            {active ? (
+              <Txt muted style={{ fontSize: 10 }}>
+                {traveledLabel} · GPS {gpsMode === "live" ? "LIVE" : "NO FIX"}
+              </Txt>
+            ) : null}
             {active && (
               <Badge
                 label={gpsMode === "live" ? "LIVE GPS" : "NO FIX"}
@@ -975,9 +1064,10 @@ export default function HomeScreen() {
             <LiveRouteMap
               origin={origin}
               destination={destination}
-              route={osrm?.polyline}
+              route={route?.polyline}
               height={110}
               active={!!active}
+              destinationKey={destinationKey}
             />
             <View style={s.mapEta}>
               <Txt
@@ -990,11 +1080,7 @@ export default function HomeScreen() {
                 }}
               >
                 ETA{"\n"}
-                {osrm
-                  ? formatEta(osrm.durationS)
-                  : active
-                    ? `${active.distanceKm.toFixed(1)} km`
-                    : "—"}
+                {route ? formatEta(route.durationS) : active ? "—" : "—"}
               </Txt>
             </View>
           </View>
@@ -1117,16 +1203,28 @@ export default function HomeScreen() {
             <LiveRouteMap
               origin={origin}
               destination={destination}
-              route={osrm?.polyline}
+              route={route?.polyline}
               height={230}
               active={!!active}
+              destinationKey={destinationKey}
             />
             <Txt style={{ fontSize: 19, fontWeight: "700" }}>
-              {active?.hospital ?? state.ambulance.hospital}
+              {effectiveHospitalName || "No hospital selected"}
             </Txt>
             <Txt muted>
-              {active ? distanceLabel : "— · Estimated arrival in —"}
+              {active
+                ? route
+                  ? `Estimated ${formatDistance(route.distanceM)} · ETA ${formatEta(route.durationS)} · ${active.distanceKm.toFixed(1)} km traveled`
+                  : `Estimated — · ETA — · ${active.distanceKm.toFixed(1)} km traveled`
+                : "— · Estimated arrival in —"}
             </Txt>
+            {active && !route ? (
+              <Txt muted style={{ fontSize: 11 }}>
+                {destination
+                  ? "Route unavailable — GPS and emergency controls remain usable."
+                  : "Destination not located — choose a hospital for routing."}
+              </Txt>
+            ) : null}
             <Card>
               <Txt>
                 {location.area} · {location.road}
@@ -1152,7 +1250,7 @@ export default function HomeScreen() {
             </Card>
             <Txt muted>
               {gpsMode === "live"
-                ? "Live GPS + OSRM route. No data is fabricated."
+                ? "Live GPS + Ola route. No data is fabricated."
                 : "Waiting for GPS — showing last known position."}
             </Txt>
             <Button
@@ -1252,7 +1350,7 @@ export default function HomeScreen() {
             {hospitalOptions.length === 0 ? (
               <Txt muted>
                 No hospital list from backend — destination stays free text:{" "}
-                {active?.hospital ?? state.ambulance.hospital}
+                {effectiveHospitalName}
               </Txt>
             ) : (
               hospitalOptions.map((h) => (

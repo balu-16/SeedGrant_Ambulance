@@ -23,14 +23,15 @@
     "expo-system-ui": "~57.0.4",
     "expo-task-manager": "~57.0.17",
     "expo-updates": "~57.0.22",
+    "maplibre-gl": "5.24.1",
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "react-native": "0.86.3",
-    "react-native-maps": "1.27.2",
     "react-native-safe-area-context": "~5.7.0",
     "react-native-screens": "~4.26.0",
     "react-native-svg": "15.15.4",
-    "react-native-web": "~0.21.0"
+    "react-native-web": "~0.21.0",
+    "react-native-webview": "13.16.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
@@ -44,6 +45,7 @@
     "typescript": "~6.0.3"
   },
   "scripts": {
+    "postinstall": "node scripts/generate-map-document.mjs",
     "start": "expo start",
     "android": "expo start --android",
     "web": "expo start --web",

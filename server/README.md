@@ -164,6 +164,54 @@ stale attempts), `test_simulator_gating` (fail-closed demo gates).
   (no physical hardware in this phase); the simulator produces telemetry
   instead.
 
+## Ola Maps (server-side relay, no client keys)
+
+All clients fetch maps through FastAPI; the Ola API key never leaves the server.
+Endpoints (registered under `/api/v1/maps`):
+
+- `POST /api/v1/maps/directions` — `DRIVER` only. Body `{origin,destination}` WGS84.
+  Provider: `POST https://api.olamaps.io/routing/v1/directions`
+  (`mode=driving, overview=full, steps=false, alternatives=false`, server-side
+  `api_key` + `X-Request-Id`). Returns `{polyline:[{latitude,longitude}], distance_m, duration_s}`
+  (leg-sum, decoded overview polyline). Documented no-route
+  (`{"success":true,"data":null}`) normalises to an empty-polyline success.
+- `GET /api/v1/maps/style` — `ADMIN|HOSPITAL|POLICE|DRIVER`. Returns
+  `{style, asset_token, expires_at}` with `Cache-Control: no-store`. The style
+  is the published `default-light-standard` document fetched server-side;
+  source/tile/font/sprite URLs and nested TileJSON `tiles` templates are
+  rewritten to `/api/v1/maps/assets/...` (placeholders `{z}/{x}/{y}` and
+  sprite suffixes preserved). `asset_token` is a 5-minute JWT
+  (`type=map-assets`, `sub=user_id`) minted via `app/core/security.py`.
+- `GET /api/v1/maps/assets/{resource_path:path}` — requires the scoped
+  `map-assets` token (wrong type or invalid → `401`).
+
+Validation: finite `lat∈[-90,90]`, `lng∈[-180,180]`, rejects `(0,0)`;
+`422 VALIDATION_ERROR` carries the field + error type only — coordinate
+values are never echoed in the body or logs. Provider outcomes map to
+`503 MAPS_UNAVAILABLE` (disabled, quota, timeout, rejection, invalid shape)
+with a short UI message; local overload maps to `429 RATE_LIMITED`.
+
+Reliability (maps layer, in-process):
+
+- Directions: 3 s total deadline (including retry); one retry on transport
+  failure or upstream `5xx`; `429` is not retried and honours `Retry-After`.
+- Style / assets: 5 s total deadline (including retry), one retry on `5xx`.
+- Per-user rolling windows (sliding, 60 s): **6 directions / minute**,
+  **12 style requests / minute** (keyed by user id, in-process).
+- In-flight upstream asset requests capped at **8 per process** (separate
+  budget from directions/style; overflow → `503 MAPS_UNAVAILABLE`).
+
+Privacy: `httpx`/`httpcore` URL logging is suppressed (queries contain the key
+and precise coordinates); logs carry only `operation, elapsed_ms, outcome,
+request_id`; provider bodies, credentials, bearer tokens and location data are
+never placed in errors or diagnostics.
+
+Configuration: `OLA_MAPS_ENABLED=false` by default. Missing key or disabled
+mode returns `503 MAPS_UNAVAILABLE` without a startup crash — core endpoints
+still serve. When enabled, set `OLA_MAPS_API_KEY` in `server/.env` (ignored);
+`OLA_MAPS_PROJECT_ID / OLA_MAPS_CLIENT_ID / OLA_MAPS_CLIENT_SECRET` are stored
+but not needed for this key-only relay.
+
 ## Admin portal hosting
 
 The portal deploys standalone on Vercel (see `../admin/README.md`) and calls

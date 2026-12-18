@@ -7,6 +7,8 @@
  * Run: node tests/mock-backend.mjs  (listens on MOCK_PORT or 8787)
  */
 import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
 
 const PORT = Number(process.env.MOCK_PORT ?? 8787);
 
@@ -48,6 +50,99 @@ const PROFILE = {
 let accessSeq = 0;
 let refreshSeq = 0;
 const sessions = new Map(); // session_id -> {status, hospital, started_at, ...}
+const mapsStats = { directions: 0, style: 0, assets: 0, directionsBodies: [] };
+const DIRECTIONS_FIXTURE = {
+  polyline: [
+    { latitude: 16.5058, longitude: 80.652 },
+    { latitude: 16.514, longitude: 80.6422 },
+    { latitude: 16.5193, longitude: 80.6305 },
+  ],
+  distance_m: 4500,
+  duration_s: 720,
+};
+// Best-effort load of contract fixtures when present.
+try {
+  const dir = path.resolve(
+    "/tmp/seedgrant-ola-contracts/directions-fixture.json",
+  );
+  if (fs.existsSync(dir)) {
+    const f = JSON.parse(fs.readFileSync(dir, "utf8"));
+    if (f?.data?.polyline) DIRECTIONS_FIXTURE.polyline = f.data.polyline;
+    if (typeof f?.data?.distance_m === "number")
+      DIRECTIONS_FIXTURE.distance_m = f.data.distance_m;
+    if (typeof f?.data?.duration_s === "number")
+      DIRECTIONS_FIXTURE.duration_s = f.data.duration_s;
+  }
+} catch {}
+function makeStyle() {
+  const base = {
+    version: 8,
+    name: "default-light-standard (mock)",
+    sources: {
+      ola: {
+        type: "vector",
+        url: "/api/v1/maps/assets/tiles/{z}/{x}/{y}.pbf",
+        attribution: "© Ola Maps",
+      },
+    },
+    glyphs: "/api/v1/maps/assets/fonts/{fontstack}/{range}.pbf",
+    sprite: "/api/v1/maps/assets/styles/default-light-standard/sprite",
+    layers: [
+      {
+        id: "background",
+        type: "background",
+        paint: { "background-color": "#f2f2f2" },
+      },
+      {
+        id: "roads",
+        type: "line",
+        source: "ola",
+        "source-layer": "roads",
+        paint: { "line-color": "#ffffff", "line-width": 2 },
+      },
+    ],
+  };
+  try {
+    const p = path.resolve("/tmp/seedgrant-ola-contracts/style-fixture.json");
+    if (fs.existsSync(p)) {
+      const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+      // Rewrite URLs to the SeedGrant relay paths per §4.
+      if (raw.sources) {
+        for (const k of Object.keys(raw.sources)) {
+          if (
+            typeof raw.sources[k].url === "string" &&
+            raw.sources[k].url.startsWith("http")
+          ) {
+            raw.sources[k].url = "/api/v1/maps/assets/tiles/{z}/{x}/{y}.pbf";
+          }
+        }
+      }
+      if (typeof raw.glyphs === "string")
+        raw.glyphs = "/api/v1/maps/assets/fonts/{fontstack}/{range}.pbf";
+      if (typeof raw.sprite === "string")
+        raw.sprite = "/api/v1/maps/assets/styles/default-light-standard/sprite";
+      raw.name = raw.name ?? base.name;
+      if (!raw.layers) raw.layers = base.layers;
+      if (!raw.sources) raw.sources = base.sources;
+      return raw;
+    }
+  } catch {}
+  return base;
+}
+const STYLE_FIXTURE = makeStyle();
+const ASSET_TOKEN = "mock-asset-token";
+function isValidPoint(p) {
+  return (
+    p &&
+    typeof p.latitude === "number" &&
+    typeof p.longitude === "number" &&
+    Number.isFinite(p.latitude) &&
+    Number.isFinite(p.longitude) &&
+    !(p.latitude === 0 && p.longitude === 0) &&
+    Math.abs(p.latitude) <= 90 &&
+    Math.abs(p.longitude) <= 180
+  );
+}
 
 const ok = (data) => JSON.stringify({ success: true, data });
 const fail = (status, code, message) => ({
@@ -85,6 +180,21 @@ const server = http.createServer(async (req, res) => {
   if (path === "/healthz") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ success: true, data: { status: "ok" } }));
+    return;
+  }
+  if (path === "/__test__/maps-stats") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ success: true, data: { ...mapsStats } }));
+    return;
+  }
+  if (path === "/__test__/maps-reset" && req.method === "POST") {
+    mapsStats.directions = 0;
+    mapsStats.style = 0;
+    mapsStats.assets = 0;
+    mapsStats.directionsBodies = [];
+    sessions.clear();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ success: true, data: { ok: true } }));
     return;
   }
   const seg = path.split("/").filter(Boolean);
@@ -154,6 +264,61 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // ---- maps (Ola contracts) ----
+  if (path === "/maps/directions" && req.method === "POST") {
+    if (!auth || !auth.startsWith("Bearer ")) {
+      const f = fail(401, "UNAUTHORIZED", "No token");
+      send(f.status, f.body);
+      return;
+    }
+    mapsStats.directions += 1;
+    mapsStats.directionsBodies.push(body ?? {});
+    const origin = body?.origin;
+    const dest = body?.destination;
+    if (!isValidPoint(origin) || !isValidPoint(dest)) {
+      const f = fail(422, "VALIDATION_ERROR", "Invalid coordinates");
+      send(f.status, f.body);
+      return;
+    }
+    // No-route fixture: if destination is far away (<=> not near fixture), still return fixture
+    // so the UI gets a deterministic polyline near Vijayawada as the contract states.
+    send(200, ok({ ...DIRECTIONS_FIXTURE }));
+    return;
+  }
+  if (path === "/maps/style" && req.method === "GET") {
+    if (!auth || !auth.startsWith("Bearer ")) {
+      const f = fail(401, "UNAUTHORIZED", "No token");
+      send(f.status, f.body);
+      return;
+    }
+    mapsStats.style += 1;
+    res.setHeader("Cache-Control", "no-store");
+    send(
+      200,
+      ok({
+        style: STYLE_FIXTURE,
+        asset_token: ASSET_TOKEN,
+        expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      }),
+    );
+    return;
+  }
+  if (path.startsWith("/maps/assets/") && req.method === "GET") {
+    mapsStats.assets += 1;
+    if (!auth || !auth.includes(ASSET_TOKEN)) {
+      const f = fail(401, "UNAUTHORIZED", "Invalid asset token");
+      send(f.status, f.body);
+      return;
+    }
+    // Minimal happy tile: answer with empty binary so MapLibre doesn't error-loop.
+    res.writeHead(200, {
+      "Content-Type": "application/octet-stream",
+      "Cache-Control": "private, max-age=60",
+    });
+    res.end(new Uint8Array(0));
+    return;
+  }
+
   // ---- driver resources ----
   if (path === "/ambulances/mine" && req.method === "GET") {
     send(200, ok(AMBULANCE));
@@ -181,12 +346,13 @@ const server = http.createServer(async (req, res) => {
   // ---- emergency sessions ----
   if (path === "/emergencies/start" && req.method === "POST") {
     const sid = `ses-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const hosp = body.hospital ?? AMBULANCE.hospital.name;
     sessions.set(sid, {
       status: "ACTIVE",
-      hospital: body.hospital ?? AMBULANCE.hospital.name,
+      hospital: hosp,
       started_at: new Date().toISOString(),
     });
-    send(200, ok({ session_id: sid, status: "ACTIVE" }));
+    send(200, ok({ session_id: sid, status: "ACTIVE", hospital: hosp }));
     return;
   }
   if (seg[0] === "emergencies" && seg[2] === "gps" && req.method === "POST") {
@@ -222,16 +388,33 @@ const server = http.createServer(async (req, res) => {
       ([, a], [, b]) =>
         new Date(b.started_at).getTime() - new Date(a.started_at).getTime(),
     )[0];
-    send(
-      200,
-      ok(
-        live
-          ? { active: true, session_id: live[0], status: live[1].status }
-          : latest
-            ? { active: false, session_id: latest[0], status: latest[1].status }
-            : { active: false },
-      ),
-    );
+    if (live) {
+      send(
+        200,
+        ok({
+          active: true,
+          session_id: live[0],
+          status: live[1].status,
+          hospital: live[1].hospital,
+          release_pending: false,
+        }),
+      );
+      return;
+    }
+    if (latest) {
+      send(
+        200,
+        ok({
+          active: false,
+          session_id: latest[0],
+          status: latest[1].status,
+          hospital: latest[1].hospital,
+          release_pending: false,
+        }),
+      );
+      return;
+    }
+    send(200, ok({ active: false }));
     return;
   }
   if (

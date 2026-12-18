@@ -70,6 +70,10 @@ def create_portal_access_token(sub: str, session_id: str) -> str:
     )
 
 
+def create_map_assets_token(sub: str) -> str:
+    return _encode({"sub": sub, "type": "map-assets"}, timedelta(minutes=5))
+
+
 def decode_token(token: str) -> dict:
     """Decode + verify signature/expiry/iss/aud. Raises Unauthorized on any failure."""
     from app.core.exceptions import Unauthorized

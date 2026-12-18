@@ -16,6 +16,7 @@ from app.api.v1 import (
     emergencies,
     hospitals,
     junctions,
+    maps,
     portal_auth,
     push,
     vision,
@@ -270,6 +271,7 @@ def create_app() -> FastAPI:
         admin.router,
         vision.router,
         contacts.router,
+        maps.router,
     ):
         app.include_router(r, prefix="/api/v1")
 

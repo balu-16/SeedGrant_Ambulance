@@ -1,20 +1,20 @@
 /**
  * Leaflet map wrapper shared by HOSPITAL Live Tracking and POLICE Junction
- * Live (plan §4.2/§4.3). OpenStreetMap tiles, colored L.divIcon dots and a
- * popup per dot. The container gets an explicit height (react-leaflet
- * requirement); the view recenters when the caller's center changes.
+ * Live (plan §4.2/§4.3). Ola Maps basemap (OlaBasemap) behind colored
+ * L.divIcon dots and a popup per dot. The container gets an explicit height
+ * (react-leaflet requirement); the view recenters when the caller's center
+ * changes.
  *
- * Tile failures (plan §3.4 "keep maps usable when external tile loading
- * fails"): TileLayerGuard listens for tileerror and renders a dismissible
- * overlay message — markers, popups and the caller's list stay usable.
+ * Basemap failures (plan §5): OlaBasemap renders the reason + Retry inside
+ * the map area — markers, popups and the caller's list stay usable.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import * as L from "leaflet";
-import { MapContainer, Marker, Popup, TileLayer, useMap } from "react-leaflet";
+import { MapContainer, Marker, Popup, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
-import { DEFAULT_CENTER, tileUrl } from "@/pages/shared/format";
-import { Icon } from "@/components/ui";
+import { DEFAULT_CENTER } from "@/pages/shared/format";
+import { OlaBasemap } from "@/pages/shared/OlaMap";
 
 export interface MapDot {
   id: string;
@@ -53,38 +53,6 @@ function dotIcon(color: string): L.DivIcon {
   return icon;
 }
 
-/**
- * TileLayer + in-map fallback banner when tiles cannot load (offline dev,
- * blocked CDN). Map interaction continues; the caller's list is unaffected.
- */
-export function TileLayerGuard({
-  attribution,
-  url,
-}: {
-  attribution: string;
-  url: string;
-}) {
-  const [tilesFailed, setTilesFailed] = useState(false);
-  return (
-    <>
-      <TileLayer
-        attribution={attribution}
-        url={url}
-        eventHandlers={{ tileerror: () => setTilesFailed(true) }}
-      />
-      {tilesFailed && (
-        <div className="map-tile-fallback" role="status">
-          <Icon name="map" size={18} color="var(--heading)" />
-          <span>
-            Map tiles could not be loaded — markers stay visible and the
-            session list remains available.
-          </span>
-        </div>
-      )}
-    </>
-  );
-}
-
 export function MapView({
   dots,
   center = DEFAULT_CENTER,
@@ -113,7 +81,7 @@ export function MapView({
       }}
       aria-label={ariaLabel}
     >
-      <TileLayerGuard attribution="&copy; <a href='https://www.openstreetmap.org/copyright' target='_blank' rel='noreferrer'>OpenStreetMap</a> contributors" url={tileUrl()} />
+      <OlaBasemap />
       <Recenter lat={center[0]} lng={center[1]} />
       {dots.map((dot) => (
         <Marker

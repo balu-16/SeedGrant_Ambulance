@@ -555,8 +555,8 @@
   padding: 10px 12px;
 }
 
-/* ---- Map tile failure fallback (plan §3.4: keep maps usable) */
-.map-tile-fallback {
+/* ---- Map basemap fallback (plan §5: keep maps usable) */
+.map-ola-fallback {
   position: absolute;
   top: 10px;
   left: 10px;
@@ -565,6 +565,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   color: var(--heading);
   font-size: 12px;
   line-height: 17px;

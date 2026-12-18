@@ -55,13 +55,15 @@ export async function isBackendLinked(): Promise<boolean> {
   return isApiEnabled() && (await getTokens()) !== null;
 }
 
-interface RequestOptions {
+export interface RequestOptions {
   method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   body?: unknown;
   /** Attach Bearer token (default true). */
   auth?: boolean;
   /** Retry once after refresh on 401 (default true). */
   retry?: boolean;
+  /** Cooperative cancellation — resolves to ApiError(ABORTED) before retry/refresh. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -105,12 +107,38 @@ export async function requestCore<T>(
   if (!base) {
     throw new ApiError("Backend not configured", 0, "API_DISABLED");
   }
-  const { method = "GET", body, auth = true, retry = true } = opts;
+  const {
+    method = "GET",
+    body,
+    auth = true,
+    retry = true,
+    signal: outer,
+  } = opts;
+  if (outer?.aborted) {
+    throw new ApiError("Request aborted", 0, "ABORTED");
+  }
   const tokens = auth ? await deps.getTokens() : null;
   const TIMEOUT_MS = 15000;
   const doFetch = async (): Promise<Response> => {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+    const timer = setTimeout(
+      () => ctrl.abort(new Error("timeout")),
+      TIMEOUT_MS,
+    );
+    const onOuterAbort = () => {
+      try {
+        ctrl.abort(outer?.reason ?? new DOMException("Aborted", "AbortError"));
+      } catch {
+        ctrl.abort();
+      }
+    };
+    if (outer) {
+      if (outer.aborted) {
+        clearTimeout(timer);
+        throw new ApiError("Request aborted", 0, "ABORTED");
+      }
+      outer.addEventListener("abort", onOuterAbort, { once: true });
+    }
     try {
       return await deps.fetchImpl(`${base}/api/v1${path}`, {
         method,
@@ -123,6 +151,7 @@ export async function requestCore<T>(
       });
     } finally {
       clearTimeout(timer);
+      if (outer) outer.removeEventListener("abort", onOuterAbort);
     }
   };
   let res: Response;
@@ -130,10 +159,30 @@ export async function requestCore<T>(
     res = await doFetch();
     // One idempotent retry for transient 5xx on GET (e.g. Render cold start).
     if (res.status >= 500 && method === "GET" && retry) {
-      await new Promise((r) => setTimeout(r, 800));
+      if (outer?.aborted) throw new ApiError("Request aborted", 0, "ABORTED");
+      // Abortable delay — exits promptly on cancellation before retry.
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new ApiError("Request aborted", 0, "ABORTED"));
+        };
+        const timer = setTimeout(() => {
+          if (outer) outer.removeEventListener("abort", onAbort);
+          resolve();
+        }, 800);
+        if (outer) {
+          outer.addEventListener("abort", onAbort, { once: true });
+        }
+        // If signal already aborted, onAbort will fire via Promise reject path.
+      });
+      if (outer?.aborted) throw new ApiError("Request aborted", 0, "ABORTED");
       res = await doFetch();
     }
   } catch (e) {
+    if (e instanceof ApiError && e.code === "ABORTED") throw e;
+    if (outer?.aborted) throw new ApiError("Request aborted", 0, "ABORTED");
+    // AbortError from the internal timeout is still a network-style failure;
+    // an external abort was already converted above.
     throw new ApiError(
       e instanceof Error
         ? e.name === "AbortError"
@@ -146,7 +195,9 @@ export async function requestCore<T>(
   }
   // Refresh once on expired access token, then retry the original request.
   if (res.status === 401 && auth && retry && tokens) {
+    if (outer?.aborted) throw new ApiError("Request aborted", 0, "ABORTED");
     const refreshed = await tryRefresh(deps, tokens.refresh_token);
+    if (outer?.aborted) throw new ApiError("Request aborted", 0, "ABORTED");
     if (refreshed === "ok") {
       return requestCore<T>(deps, path, { ...opts, retry: false });
     }

@@ -1,27 +1,18 @@
 /**
- * Free routing: OSRM public API (no key) for polyline + ETA/distance.
- * Display tiles: Carto light (same look as admin) with OSM fallback.
+ * Driver Ola routing via SeedGrant FastAPI.
  *
- * Env:
- *  EXPO_PUBLIC_OSRM_URL (default https://router.project-osrm.org)
- *  EXPO_PUBLIC_TILES_URL (default Carto light_all)
+ * POST /api/v1/maps/directions (DRIVER bearer) — {origin, destination}
+ *   -> {polyline, distance_m, duration_s} where polyline is
+ *      ordered {latitude, longitude} points.
+ * GET /api/v1/maps/style -> {style, asset_token, expires_at}
+ *
+ * Malformed, no-route, disabled, or unreachable responses surface as null
+ * so callers can show an unavailable ETA while keeping emergency controls
+ * usable. The provider response is validated; never throws except for
+ * API_DISABLED which is also downgraded to null for route callers.
  */
 
-export const DEFAULT_OSRM_URL = "https://router.project-osrm.org";
-export const DEFAULT_TILES_URL =
-  "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png";
-export const OSM_FALLBACK_TILES_URL =
-  "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
-
-export function osrmBaseUrl(): string {
-  const raw = (process.env.EXPO_PUBLIC_OSRM_URL ?? "").trim();
-  return (raw.length > 0 ? raw : DEFAULT_OSRM_URL).replace(/\/+$/, "");
-}
-
-export function tilesUrl(): string {
-  const raw = (process.env.EXPO_PUBLIC_TILES_URL ?? "").trim();
-  return raw.length > 0 ? raw : DEFAULT_TILES_URL;
-}
+import { apiBaseUrl, request, ApiError } from "./api";
 
 export interface LatLon {
   latitude: number;
@@ -29,10 +20,22 @@ export interface LatLon {
 }
 
 export interface RouteResult {
-  /** [lat, lon] pairs decoded from OSRM geojson. */
   polyline: LatLon[];
   distanceM: number;
   durationS: number;
+}
+
+export interface MapStyleGrant {
+  style: unknown;
+  asset_token: string;
+  expires_at: string;
+}
+
+const LAT_LIMIT = 90;
+const LON_LIMIT = 180;
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
 }
 
 function isUsableCoord(p: LatLon | null | undefined): p is LatLon {
@@ -40,13 +43,65 @@ function isUsableCoord(p: LatLon | null | undefined): p is LatLon {
     !!p &&
     Number.isFinite(p.latitude) &&
     Number.isFinite(p.longitude) &&
-    !(p.latitude === 0 && p.longitude === 0)
+    !(
+      (p.latitude === 0 || p.longitude === 0) &&
+      p.latitude === 0 &&
+      p.longitude === 0
+    ) &&
+    Math.abs(p.latitude) <= LAT_LIMIT &&
+    Math.abs(p.longitude) <= LON_LIMIT
   );
 }
 
+function validatePolyline(raw: unknown): LatLon[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out: LatLon[] = [];
+  for (const p of raw) {
+    if (
+      p &&
+      typeof p === "object" &&
+      isFiniteNumber((p as Record<string, unknown>).latitude) &&
+      isFiniteNumber((p as Record<string, unknown>).longitude) &&
+      Math.abs((p as { latitude: number }).latitude) <= LAT_LIMIT &&
+      Math.abs((p as { longitude: number }).longitude) <= LON_LIMIT &&
+      !(
+        (p as { latitude: number }).latitude === 0 &&
+        (p as { longitude: number }).longitude === 0
+      )
+    ) {
+      out.push({
+        latitude: (p as { latitude: number }).latitude,
+        longitude: (p as { longitude: number }).longitude,
+      });
+    }
+  }
+  return out.length >= 2 ? out : null;
+}
+
+function validateDirectionsData(data: unknown): {
+  polyline: LatLon[];
+  distance_m: number;
+  duration_s: number;
+} | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as Record<string, unknown>;
+  const poly = validatePolyline(d.polyline);
+  if (!poly) return null;
+  if (!isFiniteNumber(d.distance_m) || d.distance_m <= 0) return null;
+  if (!isFiniteNumber(d.duration_s) || d.duration_s <= 0) return null;
+  return {
+    polyline: poly,
+    distance_m: d.distance_m as number,
+    duration_s: d.duration_s as number,
+  };
+}
+
 /**
- * Fetch a driving route from OSRM. Returns null on any failure so callers
- * fall back to straight-line display — never throws.
+ * Fetch a driving route via the driver API.
+ * Returns null on any failure (including invalid coords, no route,
+ * disabled maps, or aborted requests) — never throws for routing failures.
+ * If the caller aborts, the underlying request is cancelled and null is
+ * returned promptly; the caller should treat aborts as superseded.
  */
 export async function fetchRoute(
   from: LatLon,
@@ -54,36 +109,111 @@ export async function fetchRoute(
   signal?: AbortSignal,
 ): Promise<RouteResult | null> {
   if (!isUsableCoord(from) || !isUsableCoord(to)) return null;
+  if (signal?.aborted) return null;
   try {
-    const url =
-      `${osrmBaseUrl()}/route/v1/driving/` +
-      `${from.longitude},${from.latitude};${to.longitude},${to.latitude}` +
-      `?overview=full&geometries=geojson`;
-    const res = await fetch(url, { signal });
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      routes?: {
-        geometry?: { coordinates?: [number, number][] };
-        distance?: number;
-        duration?: number;
-      }[];
-    };
-    const r = json.routes?.[0];
-    if (!r) return null;
-    const coords = r.geometry?.coordinates ?? [];
+    const data = await request<unknown>("/maps/directions", {
+      method: "POST",
+      body: {
+        origin: { latitude: from.latitude, longitude: from.longitude },
+        destination: { latitude: to.latitude, longitude: to.longitude },
+      },
+      signal,
+    });
+    // Backend may return {success:true, data:null} for documented no-route.
+    if (data === null) return null;
+    const validated = validateDirectionsData(data);
+    if (!validated) return null;
+    // If the caller abandoned the request while in-flight, ignore late data.
+    if (signal?.aborted) return null;
     return {
-      polyline: coords
-        .filter(
-          (c): c is [number, number] =>
-            Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]),
-        )
-        .map(([lon, lat]) => ({ latitude: lat, longitude: lon })),
-      distanceM: r.distance ?? 0,
-      durationS: r.duration ?? 0,
+      polyline: validated.polyline,
+      distanceM: validated.distance_m,
+      durationS: validated.duration_s,
     };
-  } catch {
+  } catch (e) {
+    // Cancellation is a superseded request — surface as null, never as
+    // a routing failure that would clear still-usable ETA. The caller
+    // distinguishes via signal.aborted if it needs the distinction.
+    if (e instanceof ApiError && e.code === "ABORTED") return null;
+    if (signal?.aborted) return null;
     return null;
   }
+}
+
+/**
+ * Fetch the basemap style grant (style + scoped asset token).
+ * Returns null on any failure; callers should show a recoverable message.
+ */
+export async function fetchMapStyle(
+  signal?: AbortSignal,
+): Promise<MapStyleGrant | null> {
+  if (signal?.aborted) return null;
+  try {
+    const data = await request<unknown>("/maps/style", { signal });
+    if (!data || typeof data !== "object") return null;
+    const d = data as Record<string, unknown>;
+    const style = d.style;
+    const token = d.asset_token;
+    const expires = d.expires_at;
+    if (!style || typeof style !== "object") return null;
+    if (typeof token !== "string" || token.length === 0) return null;
+    if (typeof expires !== "string" || Number.isNaN(Date.parse(expires)))
+      return null;
+    if (signal?.aborted) return null;
+    return { style, asset_token: token, expires_at: expires };
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "ABORTED") return null;
+    if (signal?.aborted) return null;
+    return null;
+  }
+}
+
+/**
+ * Resolve rewritten SeedGrant asset paths in a MapLibre style against the
+ * configured API base. The backend rewrites TileJSON URLs to
+ * `/api/v1/maps/assets/...`; this prefixes the base so the renderer can
+ * fetch them from the correct origin.
+ *
+ * Idempotent — absolute http(s) and data/blob URLs are left untouched.
+ */
+export function resolveStyleAssets(style: unknown, base: string): unknown {
+  const apiBase = base.replace(/\/+$/, "");
+  const resolve = (v: unknown): unknown => {
+    if (typeof v === "string") {
+      if (v.startsWith("/") && !v.startsWith("//")) {
+        return apiBase + v;
+      }
+      return v;
+    }
+    if (Array.isArray(v)) return v.map(resolve);
+    if (v && typeof v === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        out[k] = resolve(val);
+      }
+      return out;
+    }
+    return v;
+  };
+  return resolve(style);
+}
+
+/** Current configured API base (origin only, no /api/v1 suffix). */
+export function mapsApiBase(): string {
+  return apiBaseUrl().replace(/\/+$/, "");
+}
+
+/** Throttle gate for route refresh — at most once per 30s per session+destination. */
+export function shouldRefreshRoute(
+  last: { sessionKey: string; destKey: string; at: number } | null,
+  sessionKey: string,
+  destKey: string,
+  now: number,
+  throttleMs = 30_000,
+): boolean {
+  if (!last) return true;
+  if (last.sessionKey !== sessionKey || last.destKey !== destKey) return true;
+  return now - last.at >= throttleMs;
 }
 
 export function formatDistance(m: number | null | undefined): string {

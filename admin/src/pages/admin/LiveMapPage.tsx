@@ -1,6 +1,6 @@
 /**
  * ADMIN Live Map (plan §4.1) — junction markers (blue) and active sessions'
- * latest GPS (red, pulsing) on OpenStreetMap tiles; clicking a session marker
+ * latest GPS (red, pulsing) on the Ola Maps basemap; clicking a session marker
  * or list row opens the right drawer with session info, its command timeline
  * and a small static map of the latest fix. Live data polls every 10s.
  *
@@ -19,7 +19,6 @@ import "leaflet/dist/leaflet.css";
 
 import { fetchLive, listJunctions } from "@/services/portal";
 import type { LiveSession } from "@/types/portal";
-import { tileUrl } from "@/pages/shared/format";
 import { statusTone } from "@/components/helpers";
 import {
   Badge,
@@ -34,7 +33,7 @@ import {
 } from "@/components/ui";
 import { fmtAgo, fmtDateTime, shortId, timelineTone } from "@/pages/admin/shared";
 import { ErrorCard, KVList, LoadingBlock } from "@/pages/admin/widgets";
-import { TileLayerGuard } from "@/pages/shared/MapView";
+import { OlaBasemap } from "@/pages/shared/OlaMap";
 import {
   FreshnessCaption,
   GpsStaleBadge,
@@ -43,11 +42,6 @@ import {
 import { isStale, useFreshnessThresholds } from "@/pages/shared/freshness";
 import "@/pages/admin/admin.css";
 
-const OSM_ATTR =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
-// Self-host tiles in production: set VITE_TILES_URL to your tile server.
-// Defaults to public OSM (rate-limited) for dev.
-const OSM_URL = tileUrl();
 // Shared India fallback (same as pages/shared/format DEFAULT_CENTER source).
 // Junctions/sessions with real coords recenter the map; this is last resort.
 const DEFAULT_CENTER: [number, number] = [20.5937, 78.9629];
@@ -253,7 +247,7 @@ export function LiveMapPage() {
             scrollWheelZoom
             style={{ height: "100%", width: "100%" }}
           >
-            <TileLayerGuard attribution={OSM_ATTR} url={OSM_URL} />
+            <OlaBasemap />
             <Recenter lat={center[0]} lng={center[1]} zoom={zoom} />
             {junctionItems.map((j) =>
               j.latitude != null && j.longitude != null ? (
@@ -374,7 +368,7 @@ function SessionDetail({ session }: { session: LiveSession }) {
                 keyboard={false}
                 style={{ height: "100%", width: "100%" }}
               >
-                <TileLayerGuard attribution={OSM_ATTR} url={OSM_URL} />
+                <OlaBasemap />
                 <Marker
                   position={[gps.latitude, gps.longitude]}
                   icon={sessionIcon}

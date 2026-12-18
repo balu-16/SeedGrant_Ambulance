@@ -43,6 +43,10 @@ google-services.json
 /ios
 /android
 
+# Generated MapLibre document (postinstall output)
+services/mapDocument.generated.ts
+/services/mapDocument.generated.ts
+
 # Local test artifacts
 test-results/
 playwright-report/
