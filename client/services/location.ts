@@ -34,6 +34,39 @@ export async function requestGpsPermission(): Promise<boolean> {
   }
 }
 
+/** True when foreground permission is currently granted (no prompt shown). */
+export async function hasGpsPermission(): Promise<boolean> {
+  try {
+    return (await Location.getForegroundPermissionsAsync()).granted;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * One-shot current fix (idle screens + GPS-denied recovery). Returns null
+ * when permission is denied/unavailable — callers show a "location off"
+ * state with a path to settings instead of a dead end. Never throws.
+ */
+export async function getCurrentFixOnce(): Promise<GpsFix | null> {
+  try {
+    if (!(await requestGpsPermission())) return null;
+    const pos = await Location.getCurrentPositionAsync({
+      accuracy: Location.Accuracy.High,
+    });
+    return {
+      latitude: pos.coords.latitude,
+      longitude: pos.coords.longitude,
+      accuracy: pos.coords.accuracy ?? null,
+      speed: pos.coords.speed ?? null,
+      heading: pos.coords.heading ?? null,
+      timestamp: pos.timestamp,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export interface GpsWatch {
   status: GpsStatus;
   fix: GpsFix | null;

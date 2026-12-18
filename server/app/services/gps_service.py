@@ -41,6 +41,60 @@ def _command_payload(cmd: EmergencyCommand, ctype: str, junction_id: str, approa
     }
 
 
+def driver_visible_event(cmd: EmergencyCommand | None) -> dict | None:
+    """Contract #1 synthetic driver-visible event for a stored command.
+
+    Acked priority -> {id: "ack:<command_id>", type: "ACK_CONFIRMED"};
+    held priority (officer override) -> {id: "override:<id>",
+    type: "OVERRIDE_HOLD"}. Clients dedupe by that id and narrate plainly
+    ("Acknowledged by junction") — never a physical-green claim. Any other
+    state surfaces as the plain command shape.
+    """
+    if cmd is None:
+        return None
+    if cmd.command_type == "PRIORITY_REQUEST" and cmd.status == "ACKNOWLEDGED":
+        return {"id": f"ack:{cmd.id}", "type": "ACK_CONFIRMED", "approach": cmd.approach}
+    if cmd.status == "HELD":
+        return {"id": f"override:{cmd.id}", "type": "OVERRIDE_HOLD", "approach": cmd.approach}
+    return {"id": str(cmd.id), "type": cmd.command_type, "approach": cmd.approach}
+
+
+async def nearby_junction_rows(db, lat: float, lon: float, extra_m: float = 0.0):
+    """Active junctions within a bounding box around (lat, lon) (M34).
+
+    The GPS hot path used to load EVERY active junction (and, in the
+    handler, every junction again for the previous-distance map) on every
+    fix. A lat/lon box sized by the largest configured radius (+ extra_m
+    for the previous-point map) cuts that to the local candidate set; the
+    exact haversine/radius filter still runs in nearby_junctions().
+    """
+    from sqlalchemy import func as _func
+
+    max_radius = (
+        await db.execute(
+            select(_func.max(Junction.radius_m)).where(Junction.is_active.is_(True))
+        )
+    ).scalar()
+    reach_m = (float(max_radius) if max_radius else 500.0) + float(extra_m or 0.0) + 250.0
+    lat_delta = reach_m / 111_320.0
+    import math as _math
+
+    lon_delta = lat_delta / max(0.2, abs(_math.cos(_math.radians(lat))))
+    return (
+        (
+            await db.execute(
+                select(Junction).where(
+                    Junction.is_active.is_(True),
+                    Junction.latitude.between(lat - lat_delta, lat + lat_delta),
+                    Junction.longitude.between(lon - lon_delta, lon + lon_delta),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+
 async def publish_command(cmd: EmergencyCommand, junction_id: str, approach: str) -> bool:
     """Publish a command to the junction's MQTT command topic.
 
@@ -103,12 +157,21 @@ async def process_gps(
     prev_dist_map=None,
 ):
     prev_dist_map = prev_dist_map or {}
-    junctions = (
-        (await db.execute(select(Junction).where(Junction.is_active.is_(True)))).scalars().all()
-    )
+    # M34: bounding-box candidate set instead of loading every junction.
+    junctions = await nearby_junction_rows(db, lat, lon)
     cands = nearby_junctions(lat, lon, junctions)
     if not cands:
         return {"nearby": [], "command": None, "publish": []}
+    # M34: one batched approaches query for all candidates (was N+1).
+    approaches_by_junction: dict = {}
+    cand_ids = [j.id for j, _ in cands]
+    if cand_ids:
+        for ap in (
+            (await db.execute(select(Approach).where(Approach.junction_id.in_(cand_ids))))
+            .scalars()
+            .all()
+        ):
+            approaches_by_junction.setdefault(ap.junction_id, []).append(ap)
 
     mov_bearing = movement_bearing(prev_lat, prev_lon, lat, lon) if prev_lat is not None else None
     result_cmd = None
@@ -118,9 +181,7 @@ async def process_gps(
     nearby_out = []
 
     for j, dist in cands:
-        approaches = (
-            (await db.execute(select(Approach).where(Approach.junction_id == j.id))).scalars().all()
-        )
+        approaches = approaches_by_junction.get(j.id, [])
         approach_dir = detect_approach(heading, mov_bearing, approaches)
         prev_d = prev_dist_map.get(str(j.id))
         # A first fix is accepted as an approach only when it carries a
@@ -172,7 +233,11 @@ async def process_gps(
             from app.integrations.notify import notify_user
 
             await notify_user(
-                db, session.driver_id, "Junction crossed", f"Priority released at {j.name}."
+                db,
+                session.driver_id,
+                "Junction crossed",
+                f"Priority released at {j.name}.",
+                event_key="junction_crossed",
             )
             continue
 
@@ -199,6 +264,7 @@ async def process_gps(
                     str(session.driver_id),
                     "Priority requested",
                     f"Green corridor requested at {j.name} ({approach_dir}).",
+                    event_key="priority_requested",
                 )
             result_cmd = cmd
 

@@ -252,7 +252,13 @@ async def test_admin_disable_revokes_portal_sessions(client, admin):
     assert me.status_code == 401
 
 
-async def test_portal_status_shape_and_driver_403(client, admin, db_factory):
+async def test_portal_status_shape_and_driver_403(client, admin, db_factory, monkeypatch):
+    # Hermetic against DEMO_MODE leaking via the cached Settings from
+    # demo-mode override fixtures in other files (full-suite ordering).
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
     r = await client.get(
         "/api/v1/portal/status", headers=await login_headers(client, admin["user"].email)
     )

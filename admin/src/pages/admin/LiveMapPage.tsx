@@ -12,12 +12,12 @@
  */
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as L from "leaflet";
-import { MapContainer, Marker, Popup, useMap } from "react-leaflet";
+import { MapContainer, Marker, Polyline, Popup, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 
-import { fetchLive, listJunctions } from "@/services/portal";
+import { fetchLive, fetchSessionTracking, listJunctions } from "@/services/portal";
 import type { LiveSession } from "@/types/portal";
 import { statusTone } from "@/components/helpers";
 import {
@@ -60,12 +60,19 @@ const sessionIcon = L.divIcon({
   iconAnchor: [7, 7],
 });
 
-/** Re-centres the map when the data-driven view target changes. */
-function Recenter({ lat, lng, zoom }: { lat: number; lng: number; zoom: number }) {
+/**
+ * Re-centres the map only when the view target identity changes
+ * (selected/first session), never on every poll — GPS updates move the
+ * marker, not the camera (M36).
+ */
+function Recenter({ lat, lng, zoom, viewKey }: { lat: number; lng: number; zoom: number; viewKey: string }) {
   const map = useMap();
+  const prevKeyRef = useRef<string | null>(null);
   useEffect(() => {
+    if (prevKeyRef.current === viewKey) return;
+    prevKeyRef.current = viewKey;
     map.setView([lat, lng], zoom);
-  }, [map, lat, lng, zoom]);
+  }, [map, lat, lng, zoom, viewKey]);
   return null;
 }
 
@@ -248,7 +255,12 @@ export function LiveMapPage() {
             style={{ height: "100%", width: "100%" }}
           >
             <OlaBasemap />
-            <Recenter lat={center[0]} lng={center[1]} zoom={zoom} />
+            <Recenter
+              lat={center[0]}
+              lng={center[1]}
+              zoom={zoom}
+              viewKey={selectedId ?? sessions.find((s) => s.latest_gps)?.id ?? "default"}
+            />
             {junctionItems.map((j) =>
               j.latitude != null && j.longitude != null ? (
                 <Marker
@@ -299,6 +311,19 @@ export function LiveMapPage() {
 function SessionDetail({ session }: { session: LiveSession }) {
   const thresholds = useFreshnessThresholds();
   const gps = session.latest_gps;
+  // M26/contract #6: recent GPS trail + destination hospital for this
+  // session. Any failure renders an honest "unavailable" note — the
+  // latest-GPS map below keeps working from the live feed.
+  const tracking = useQuery({
+    queryKey: ["admin", "tracking", session.id],
+    queryFn: () => fetchSessionTracking(session.id),
+    retry: false,
+    staleTime: 10_000,
+  });
+  const trail = (tracking.data?.trail ?? []).map(
+    (p) => [p.latitude, p.longitude] as [number, number],
+  );
+  const dest = tracking.data?.destination ?? null;
   return (
     <>
       <Card>
@@ -369,16 +394,44 @@ function SessionDetail({ session }: { session: LiveSession }) {
                 style={{ height: "100%", width: "100%" }}
               >
                 <OlaBasemap />
+                {trail.length >= 2 ? (
+                  <Polyline positions={trail} color="#1475FF" weight={3} opacity={0.85} />
+                ) : null}
                 <Marker
                   position={[gps.latitude, gps.longitude]}
                   icon={sessionIcon}
                 />
+                {dest ? (
+                  <Marker
+                    position={[dest.latitude, dest.longitude]}
+                    icon={junctionIcon}
+                  >
+                    <Popup>
+                      <b>{dest.name ?? "Destination hospital"}</b>
+                    </Popup>
+                  </Marker>
+                ) : null}
               </MapContainer>
             </div>
             <Txt muted className="admin-mono" style={{ marginTop: 8 }}>
               lat {gps.latitude.toFixed(5)}, lng {gps.longitude.toFixed(5)} ·{" "}
               {fmtAgo(gps.recorded_at)}
             </Txt>
+            {tracking.isError ? (
+              <Txt muted>
+                Trail and destination are unavailable for this session right
+                now — showing the latest GPS only.
+              </Txt>
+            ) : tracking.data ? (
+              <Txt muted>
+                {trail.length > 0
+                  ? `Trail: ${trail.length} GPS points shown. `
+                  : "No trail points reported yet. "}
+                {dest
+                  ? `Destination: ${dest.name ?? "hospital"} (${dest.latitude.toFixed(5)}, ${dest.longitude.toFixed(5)}).`
+                  : "Destination not reported for this session."}
+              </Txt>
+            ) : null}
           </>
         ) : (
           <Txt muted>No GPS fix received for this session yet.</Txt>

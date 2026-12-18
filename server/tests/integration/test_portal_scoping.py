@@ -22,6 +22,19 @@ from .conftest import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _manual_controls_demo_mode(monkeypatch):
+    """M21: the audit test below drives /junctions/{id}/override, which is
+    demo-gated server-side (mirrors /portal/status manual_controls)."""
+    monkeypatch.setenv("DEMO_MODE", "1")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    yield
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    get_settings.cache_clear()
+
+
 async def test_telemetry_history_police_scoped(client, admin, junction):
     other = (
         await client.post(

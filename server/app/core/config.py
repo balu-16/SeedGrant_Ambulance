@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     JWT_AUDIENCE: str = "seedgrant-clients"
 
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:5173,http://localhost:8081"
+    # Extra TrustedHost patterns (comma-separated, Starlette syntax incl.
+    # "*.onrender.com"). Derived CORS hosts + loopback/testserver are always
+    # allowed; this covers the backend's own public hostname in prod (M33).
+    ALLOWED_HOSTS: str = ""
+    # Portal cookie SameSite in non-prod; prod always uses "none" (+Secure)
+    # so the cross-origin Vercel -> Render refresh POST carries cookies (M6).
+    PORTAL_COOKIE_SAMESITE: str = "lax"
     ENVIRONMENT: str = "dev"
     DEVICE_OFFLINE_AFTER_SECONDS: int = 120
 
@@ -118,7 +125,9 @@ def get_settings() -> Settings:
     # every value comes from the process environment, which the demo runner
     # sets explicitly (DEMO_MODE=1, mock MQTT, localhost *demo* database).
     if os.environ.get("DEMO_MODE", "").lower() in ("1", "true", "yes"):
-        return Settings(_env_file=None)
+        # pydantic-settings accepts _env_file at runtime but mypy does not
+        # model it on BaseSettings.__init__ (M4).
+        return Settings(_env_file=None)  # type: ignore[call-arg]
     return Settings()
 
 

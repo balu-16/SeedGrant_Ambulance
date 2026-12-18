@@ -279,7 +279,17 @@ async def override_junction(
     suffix, delivery row) once any required release is acknowledged.
     FORCE_RELEASE publishes a release for any open or held request.
     Every call requires a reason and is audit-logged with the officer identity.
+
+    M21: manual controls are gated to demo/simulator mode, mirroring
+    /portal/status (manual_controls == DEMO_MODE). Outside DEMO_MODE the
+    endpoint refuses with 403 MANUAL_CONTROLS_DISABLED — the automatic
+    GPS→priority pipeline is unaffected.
     """
+    if not get_settings().DEMO_MODE:
+        raise Forbidden(
+            "Manual junction overrides are only available in demo/simulator mode",
+            code="MANUAL_CONTROLS_DISABLED",
+        )
     if str(user.role).lower() == "police":
         if jid not in await police_junction_ids(db, user):
             raise Forbidden("Junction not assigned to you")

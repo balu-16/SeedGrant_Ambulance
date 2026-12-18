@@ -38,15 +38,20 @@ def _encode(payload: dict, expires: timedelta) -> str:
     return jwt.encode(payload, s.JWT_SECRET, algorithm="HS256")
 
 
-def create_access_token(sub: str) -> str:
+def create_access_token(sub: str, version: int | None = None) -> str:
     # role is deliberately NOT a claim: authorization always re-derives the
     # role from the DB (dependencies.get_current_user), so a stale claim in a
     # long-lived token would be misleading dead weight.
+    # `version` (the user's refresh_version at issue time) IS a claim when
+    # supplied: logout / password change bump refresh_version, and
+    # get_current_user rejects ver-mismatched access tokens immediately —
+    # so no-sid tokens (incl. portal roles via /auth/login) are no longer
+    # revocation-proof for their TTL (M7).
     s = get_settings()
-    return _encode(
-        {"sub": sub, "type": "access"},
-        timedelta(minutes=s.ACCESS_TOKEN_EXPIRE_MINUTES),
-    )
+    payload: dict = {"sub": sub, "type": "access"}
+    if version is not None:
+        payload["ver"] = int(version)
+    return _encode(payload, timedelta(minutes=s.ACCESS_TOKEN_EXPIRE_MINUTES))
 
 
 def create_refresh_token(sub: str, version: int = 0) -> str:

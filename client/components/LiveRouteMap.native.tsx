@@ -178,7 +178,12 @@ export function LiveRouteMap({
       (usable(destination)
         ? `${(destination as LatLon).latitude}:${(destination as LatLon).longitude}`
         : "");
-    const isDestChange = prevDestKeyRef.current !== destKey;
+    // Fit only on a genuine destination change (or first destination
+    // arrival) — never on empty→empty GPS-only updates, which would
+    // yank the camera on every fix.
+    const isDestChange =
+      (prevDestKeyRef.current === null && destKey !== "") ||
+      (prevDestKeyRef.current !== null && prevDestKeyRef.current !== destKey);
     const shouldFit = !!isDestChange;
     const payload: Record<string, unknown> = {
       type: "update",

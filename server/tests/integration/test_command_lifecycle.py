@@ -23,6 +23,19 @@ from .conftest import (
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.fixture(autouse=True)
+def _manual_controls_demo_mode(monkeypatch):
+    """M21: override rails in this file need DEMO_MODE on (manual controls
+    are demo-gated server-side, mirroring /portal/status)."""
+    monkeypatch.setenv("DEMO_MODE", "1")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    yield
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    get_settings.cache_clear()
+
+
 async def _start_session(client, driver, ambulance) -> str:
     r = await client.post(
         "/api/v1/emergencies/start",
@@ -141,14 +154,15 @@ async def test_poll_creates_poll_delivery_idempotently(client, admin, db_factory
     rows = await _deliveries_for(db_factory, cmd.id)
     assert len(rows) == 1 and rows[0].via == "poll" and rows[0].attempt == 1
 
-    # re-poll: the command is SENT now (not PENDING) so it is not re-listed,
-    # and the delivery row count stays at exactly one
+    # re-poll (M16/contract #2 — updated from the old SENT-flip contract):
+    # the command stays listed until ACKED, and the delivery row count
+    # stays at exactly one (idempotent per attempt)
     r2 = await client.get(
         "/api/v1/commands/pending",
         params={"junction_id": junction["id"]},
         headers={"X-Device-Api-Key": key},
     )
-    assert [p for p in r2.json()["data"] if p["id"] == str(cmd.id)] == []
+    assert [p["id"] for p in r2.json()["data"] if p["id"] == str(cmd.id)] == [str(cmd.id)]
     rows2 = await _deliveries_for(db_factory, cmd.id)
     assert len(rows2) == 1
 

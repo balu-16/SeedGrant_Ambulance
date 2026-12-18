@@ -44,6 +44,7 @@ import {
   durationMinutes,
   fmtDateTime,
   statusBadgeTone,
+  timelineEventLabel,
   timelineTone,
 } from "@/pages/shared/format";
 import { isStale, useFreshnessThresholds } from "@/pages/shared/freshness";
@@ -390,10 +391,7 @@ function HospitalEmergencyDetail({ row }: { row: EmergencyRow }) {
       ) : (
         <Timeline
           items={events.map((e) => ({
-            title:
-              e.kind === "command"
-                ? `${e.type}${e.approach ? ` · ${e.approach}` : ""}`
-                : e.type,
+            title: timelineEventLabel(e),
             meta:
               e.kind === "command"
                 ? `${e.status ?? "—"} · ${fmtDateTime(e.at)}`

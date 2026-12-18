@@ -37,5 +37,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_contacts_user_position", table_name="emergency_contacts")
+    # M5: 0010's downgrade already dropped this index (DROP INDEX IF EXISTS);
+    # a bare DROP INDEX here made `alembic downgrade base` fail with
+    # UndefinedObject. IF EXISTS keeps both orders safe.
+    op.execute("DROP INDEX IF EXISTS ix_contacts_user_position")
     op.drop_table("emergency_contacts")

@@ -35,7 +35,7 @@ function emergency(v: unknown, status: PersistedStatus): boolean {
     number(v.junctionsCrossed) &&
     Number.isInteger(v.junctionsCrossed) &&
     location(v.location) &&
-    ["standby", "requested", "granted", "released"].includes(
+    ["standby", "requested", "acknowledged", "granted", "released"].includes(
       String(v.priority),
     ) &&
     (status === "active" || (number(v.endedAt) && v.endedAt >= v.startedAt)) &&
@@ -47,6 +47,8 @@ function emergency(v: unknown, status: PersistedStatus): boolean {
         [
           "started",
           "requested",
+          "acknowledged",
+          "override_hold",
           "granted",
           "released",
           "crossed",
@@ -93,5 +95,18 @@ export function decodeState(raw: string): AppState {
         emergency(s, s.status),
     );
   if (!valid) throw new Error("Invalid saved data");
+  // Migrate pre-contract "granted" rows: an ack never proved a physical
+  // green, so the honest persisted label is "acknowledged".
+  const migrate = (s: unknown): void => {
+    if (!object(s)) return;
+    if (s.priority === "granted") s.priority = "acknowledged";
+    if (Array.isArray(s.events)) {
+      for (const e of s.events) {
+        if (object(e) && e.kind === "granted") e.kind = "acknowledged";
+      }
+    }
+  };
+  migrate(v.active);
+  for (const s of v.history) migrate(s);
   return v as unknown as AppState;
 }

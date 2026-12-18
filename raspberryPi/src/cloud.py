@@ -1,21 +1,37 @@
 """Cloud link: MQTT subscribe (primary) + HTTP poll/ack/telemetry (truth + fallback).
 
 Backend contract:
-- MQTT sub: junction/{JUNCTION_ID}/command (QoS from .env)
-- HTTP: GET /api/v1/commands/pending?junction_id= (fallback poll)
-        POST /api/v1/commands/{id}/ack
-        POST /api/v1/devices/telemetry {junction_id, payload}
+- MQTT sub: junction/{JUNCTION_ID}/command (QoS from .env). The Pi presents
+  its configured identity on connect: client_id from DEVICE_ID (or
+  ``seedgrant-pi-{JUNCTION_ID}``) and username from MQTT_USERNAME (or
+  DEVICE_ID/JUNCTION_ID), so the server/broker can validate the
+  topic<->device binding instead of trusting a shared credential (M20).
+  Password precedence: MQTT_PASSWORD, else DEVICE_API_KEY.
+- HTTP: GET /api/v1/commands/pending?junction_id= (fallback poll; server
+  returns a command until it is acked, so the Pi dedupes by attempt)
+        POST /api/v1/commands/{id}/ack  (acked AFTER acting; body
+        {"attempt": n} when the payload carried one, {} legacy; re-ack of an
+        already-acked attempt is idempotent server-side)
+        POST /api/v1/devices/telemetry {junction_id, payload} — payload
+        shape is built/documented in main.build_telemetry_payload (M9)
+        POST /api/v1/vision/detections [DetectionIn, ...] (max 200/call)
         POST /api/v1/devices/heartbeat {payload}
-All device calls carry X-Device-Api-Key. Offline -> raise / return None;
-controller keeps running locally (never latch priority without valid command).
+All device calls carry X-Device-Api-Key. Offline -> failures are logged and
+reported (ack/telemetry/detections return False); controller keeps running
+locally (never latch priority without valid command).
+
+Dedupe (M16/M33): an attempt key is remembered in a BOUNDED ordered map
+(settings.dedupe_max_size, oldest evicted). A key is only treated as done
+once its ack succeeded; until then a repeated delivery (poll repeat or MQTT
+redelivery) is delivered again so the Pi can re-ack idempotently.
 """
 from __future__ import annotations
 
 import json
 import queue
 import threading
-import time
 import urllib.parse
+from collections import OrderedDict
 from datetime import datetime, timezone
 
 
@@ -75,7 +91,12 @@ class CloudClient:
     def __init__(self, settings):
         self.s = settings
         self.inbox: queue.Queue[Command] = queue.Queue()
-        self._seen: set[str] = set()
+        # Bounded dedupe map: attempt key -> "pending" | "acked". Ordered by
+        # last touch; oldest evicted beyond the cap so memory cannot grow
+        # without bound on a long-running Pi (M33). An evicted acked key may
+        # be redelivered once — re-acting/re-acking is idempotent.
+        self._dedupe_max = max(1, int(getattr(settings, "dedupe_max_size", 512) or 512))
+        self._seen: OrderedDict[str, str] = OrderedDict()
         self._stop = threading.Event()
         self._mqtt_thread: threading.Thread | None = None
         # Unset until a CONNACK succeeds; cleared on disconnect / connect fail.
@@ -83,7 +104,7 @@ class CloudClient:
         self._mqtt_ok = threading.Event()
 
     # ---- HTTP helpers (stdlib only -> zero extra deps on Pi) ----
-    def _http(self, method: str, path: str, body: dict | None = None):
+    def _http(self, method: str, path: str, body=None):
         import urllib.request
         url = self.s.backend_url.rstrip("/") + path
         data = json.dumps(body or {}).encode() if body is not None else None
@@ -93,6 +114,34 @@ class CloudClient:
         })
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read().decode())
+
+    # ---- attempt dedupe (bounded; done only after a successful ack) ----
+    def _remember(self, key: str, state: str) -> None:
+        if not key:
+            return
+        self._seen[key] = state
+        self._seen.move_to_end(key)
+        while len(self._seen) > self._dedupe_max:
+            self._seen.popitem(last=False)
+
+    def _is_acked(self, key: str) -> bool:
+        return bool(key) and self._seen.get(key) == "acked"
+
+    def _should_deliver(self, cmd: Command) -> bool:
+        """True unless this attempt was already acked (or is expired).
+
+        A delivered-but-unacked attempt (ack failed / not yet acked) is
+        delivered again on poll repeat or MQTT redelivery so the main loop
+        can re-ack idempotently (contract #2), instead of the command
+        becoming invisible after a single lost ack (M16).
+        """
+        if cmd.is_expired():
+            return False
+        key = cmd.dedupe_key()
+        if self._is_acked(key):
+            return False
+        self._remember(key, "pending")
+        return True
 
     def poll_pending(self) -> list[Command]:
         try:
@@ -104,49 +153,76 @@ class CloudClient:
         out = []
         for raw in (res.get("data") or []):
             c = Command(raw)
-            key = c.dedupe_key()
-            if key and key in self._seen:
+            if not self._should_deliver(c):
                 continue
-            if c.is_expired():
-                continue
-            if key:
-                self._seen.add(key)
             out.append(c)
             self.inbox.put(c)
         return out
 
     def ack(self, command) -> bool:
-        """Acknowledge a command (Command instance preferred; raw id string
-        keeps the legacy empty-body path)."""
+        """Acknowledge a command AFTER the main loop has acted on it.
+
+        Returns True only when the server accepted the ack (the attempt is
+        then remembered as acked and repeats are deduped). On failure the
+        attempt stays "pending": the failure is logged here and the caller
+        (main loop) retries — never silently ignored (M33). Re-acking an
+        already-acked attempt is idempotent server-side.
+        """
         if isinstance(command, Command):
             command_id = command.id
             body = command.ack_body()
+            key = command.dedupe_key()
         else:
             command_id = str(command)
             body = {}
+            key = ""
         try:
             self._http("POST", f"/api/v1/commands/{command_id}/ack", body)
             print(f"[pi] acked {command_id}"
                   + (f" attempt={body['attempt']}" if "attempt" in body else ""),
                   flush=True)
+            self._remember(key, "acked")
             return True
         except Exception as e:
-            print(f"[pi] ack failed {command_id}: {e}", flush=True)
+            print(f"[pi] ack FAILED {command_id}: {e} "
+                  f"(attempt stays pending; will be retried)", flush=True)
+            self._remember(key, "pending")
             return False
 
-    def send_telemetry(self, payload: dict) -> None:
+    def send_telemetry(self, payload: dict) -> bool:
+        """POST /devices/telemetry. Payload shape: main.build_telemetry_payload."""
         try:
             self._http("POST", "/api/v1/devices/telemetry",
                        {"junction_id": self.s.junction_id, "payload": payload})
+            return True
         except Exception as e:
             print(f"[pi] telemetry failed: {e}", flush=True)
+            return False
 
-    def send_heartbeat(self, payload: dict | None = None) -> None:
+    def send_detections(self, detections: list[dict]) -> bool:
+        """POST /vision/detections with DetectionIn rows (server caps at 200)."""
+        if not detections:
+            return True
+        rows = list(detections)
+        if len(rows) > 200:
+            print(f"[pi] detections truncated {len(rows)} -> 200 (server cap)",
+                  flush=True)
+            rows = rows[:200]
+        try:
+            self._http("POST", "/api/v1/vision/detections", rows)
+            return True
+        except Exception as e:
+            print(f"[pi] detections failed: {e}", flush=True)
+            return False
+
+    def send_heartbeat(self, payload: dict | None = None) -> bool:
         try:
             self._http("POST", "/api/v1/devices/heartbeat",
                        {"payload": payload or {"at": _iso_now()}})
+            return True
         except Exception as e:
             print(f"[pi] heartbeat failed: {e}", flush=True)
+            return False
 
     # ---- MQTT primary ----
     @staticmethod
@@ -182,15 +258,67 @@ class CloudClient:
         try:
             raw = json.loads(msg.payload.decode())
             c = Command(raw)
-            key = c.dedupe_key()
-            if key in self._seen or c.is_expired():
+            if not self._should_deliver(c):
                 return
-            self._seen.add(key)
             self.inbox.put(c)
             print(f"[pi] mqtt command {c.type} {c.approach} "
                   f"attempt={c.attempt}", flush=True)
         except Exception as e:
             print(f"[pi] bad mqtt msg: {e}", flush=True)
+
+    # ---- MQTT identity (M20): present configured device/junction identity ----
+    def mqtt_client_id(self) -> str:
+        device_id = str(getattr(self.s, "device_id", "") or "").strip()
+        if device_id:
+            return device_id
+        junction_id = str(getattr(self.s, "junction_id", "") or "").strip()
+        return f"seedgrant-pi-{junction_id}" if junction_id else "seedgrant-pi"
+
+    def mqtt_username(self) -> str:
+        """MQTT_USERNAME if configured, else DEVICE_ID, else JUNCTION_ID."""
+        configured = str(getattr(self.s, "mqtt_username", "") or "").strip()
+        if configured:
+            return configured
+        device_id = str(getattr(self.s, "device_id", "") or "").strip()
+        if device_id:
+            return device_id
+        return str(getattr(self.s, "junction_id", "") or "").strip()
+
+    def mqtt_password(self):
+        configured = getattr(self.s, "mqtt_password", "") or ""
+        if configured:
+            return configured
+        return getattr(self.s, "device_api_key", "") or None
+
+    def build_mqtt_client(self, mqtt):
+        """Create a paho client carrying this Pi's identity. Pure factory
+        (no connect) so tests can assert identity with a fake paho module.
+        Compatible with paho-mqtt v1 and v2 Client signatures."""
+        client_id = self.mqtt_client_id()
+        cli = None
+        callback_api = getattr(mqtt, "CallbackAPIVersion", None)
+        if callback_api is not None:
+            cli = mqtt.Client(callback_api.VERSION2, client_id=client_id)
+        else:
+            try:
+                cli = mqtt.Client(client_id=client_id)
+            except TypeError:
+                cli = mqtt.Client(client_id)
+        username = self.mqtt_username()
+        if username:
+            cli.username_pw_set(username, self.mqtt_password())
+        u = urllib.parse.urlparse(self.s.mqtt_broker_url)
+        if u.scheme == "mqtts":
+            import ssl
+
+            cli.tls_set(cert_reqs=ssl.CERT_REQUIRED)
+        cli.on_connect = self._on_connect
+        cli.on_disconnect = self._on_disconnect
+        cli.on_message = self._on_message
+        return cli
+
+    def mqtt_topic(self) -> str:
+        return f"junction/{self.s.junction_id}/command"
 
     def start_mqtt(self) -> None:
         def _loop():
@@ -202,20 +330,10 @@ class CloudClient:
                 return
             u = urllib.parse.urlparse(self.s.mqtt_broker_url)
             host, port = u.hostname or "localhost", u.port or 1883
-            use_tls = u.scheme == "mqtts"
             while not self._stop.is_set():
                 try:
-                    cli = mqtt.Client()
-                    if self.s.mqtt_username:
-                        cli.username_pw_set(self.s.mqtt_username,
-                                            self.s.mqtt_password or None)
-                    if use_tls:
-                        import ssl
-                        cli.tls_set(cert_reqs=ssl.CERT_REQUIRED)
-                    topic = f"junction/{self.s.junction_id}/command"
-                    cli.on_connect = self._on_connect
-                    cli.on_disconnect = self._on_disconnect
-                    cli.on_message = self._on_message
+                    cli = self.build_mqtt_client(mqtt)
+                    topic = self.mqtt_topic()
                     cli.connect(host, port, keepalive=60)
                     cli.subscribe(topic, qos=self.s.mqtt_qos)
                     print(f"[pi] mqtt subscribed {topic}", flush=True)

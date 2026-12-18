@@ -38,6 +38,7 @@ export function DevicesPage() {
   const [regName, setRegName] = useState("");
   const [regResult, setRegResult] = useState<string | null>(null);
   const [regError, setRegError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [rotateTarget, setRotateTarget] = useState<DeviceStatus | null>(null);
   const rotateM = useMutation({
     mutationFn: (deviceId: string) => rotateDeviceKey(deviceId),
@@ -105,14 +106,24 @@ export function DevicesPage() {
         <div>
           <Card>
             <Txt style={{ fontWeight: 700 }}>Register Pi device</Txt>
+            <Txt muted style={{ fontSize: 12 }}>
+              The API key is shown once — copy it into the device&apos;s
+              configuration immediately; it cannot be retrieved again (rotate
+              to issue a replacement).
+            </Txt>
             <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-              <select value={regJunctionId} onChange={(e) => setRegJunctionId(e.target.value)}>
+              <select
+                aria-label="Junction for new device"
+                value={regJunctionId}
+                onChange={(e) => setRegJunctionId(e.target.value)}
+              >
                 <option value="">Select junction…</option>
                 {(junctions.data ?? []).map((j) => (
                   <option key={j.id} value={j.id}>{j.name}</option>
                 ))}
               </select>
               <input
+                aria-label="Device name"
                 placeholder="Device name"
                 value={regName}
                 onChange={(e) => setRegName(e.target.value)}
@@ -121,6 +132,7 @@ export function DevicesPage() {
                 onClick={() => {
                   setRegError(null);
                   setRegResult(null);
+                  setCopied(false);
                   if (!regJunctionId || !regName.trim()) {
                     setRegError("Pick a junction and enter a device name.");
                     return;
@@ -138,7 +150,23 @@ export function DevicesPage() {
               </button>
             </div>
             {regError ? <Txt style={{ color: "var(--red)" }}>{regError}</Txt> : null}
-            {regResult ? <Txt style={{ color: "var(--green)" }}>{regResult}</Txt> : null}
+            {regResult ? (
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <Txt style={{ color: "var(--green)" }}>{regResult}</Txt>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const key = regResult.split(": ").slice(1).join(": ");
+                    void navigator.clipboard
+                      ?.writeText(key)
+                      .then(() => setCopied(true))
+                      .catch(() => setCopied(false));
+                  }}
+                >
+                  {copied ? "Copied" : "Copy key"}
+                </button>
+              </div>
+            ) : null}
           </Card>
           <div style={{ height: 12 }} />
           <Table
@@ -166,7 +194,7 @@ export function DevicesPage() {
               <Empty
                 icon="memory"
                 title="No devices registered"
-                body="Pi controllers register themselves with the backend on first boot."
+                body="Devices are registered here by an administrator: pick the junction, register, and copy the one-time API key into the Pi's configuration. Devices do not register themselves."
               />
             }
           />

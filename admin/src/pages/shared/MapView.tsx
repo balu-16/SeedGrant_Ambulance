@@ -9,9 +9,9 @@
  * the map area — markers, popups and the caller's list stay usable.
  */
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import * as L from "leaflet";
-import { MapContainer, Marker, Popup, useMap } from "react-leaflet";
+import { MapContainer, Marker, Polyline, Popup, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import { DEFAULT_CENTER } from "@/pages/shared/format";
 import { OlaBasemap } from "@/pages/shared/OlaMap";
@@ -28,11 +28,28 @@ export interface MapDot {
   detail?: string;
 }
 
-function Recenter({ lat, lng }: { lat: number; lng: number }) {
+/**
+ * Recenter ONLY when the caller signals a new view target via
+ * `recenterKey` (selection change) — never on every poll-driven coordinate
+ * update, which yanked the camera every 10s (M36).
+ */
+function Recenter({
+  lat,
+  lng,
+  recenterKey,
+}: {
+  lat: number;
+  lng: number;
+  recenterKey?: string;
+}) {
   const map = useMap();
+  const prevKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (recenterKey === undefined) return;
+    if (prevKeyRef.current === recenterKey) return;
+    prevKeyRef.current = recenterKey;
     map.setView([lat, lng]);
-  }, [lat, lng, map]);
+  }, [lat, lng, map, recenterKey]);
   return null;
 }
 
@@ -53,18 +70,35 @@ function dotIcon(color: string): L.DivIcon {
   return icon;
 }
 
+const destinationIcon = L.divIcon({
+  className: "map-dot",
+  html: `<span style="display:block;width:18px;height:18px;border-radius:4px;background:var(--green,#1a9e54);border:2.5px solid var(--white);box-shadow:0 1px 5px rgba(10,27,70,0.45)"></span>`,
+  iconSize: [20, 20],
+  iconAnchor: [10, 10],
+  popupAnchor: [0, -11],
+});
+
 export function MapView({
   dots,
   center = DEFAULT_CENTER,
   zoom = 14,
   height = 420,
   ariaLabel,
+  recenterKey,
+  trail,
+  destination,
 }: {
   dots: MapDot[];
   center?: [number, number];
   zoom?: number;
   height?: number;
   ariaLabel?: string;
+  /** Change to explicitly recenter the camera (selection change). */
+  recenterKey?: string;
+  /** GPS trail polyline points (M26), oldest → newest. */
+  trail?: readonly [number, number][];
+  /** Destination hospital marker (M26), rendered as a labelled square. */
+  destination?: { latitude: number; longitude: number; label?: string } | null;
 }) {
   return (
     <MapContainer
@@ -82,7 +116,20 @@ export function MapView({
       aria-label={ariaLabel}
     >
       <OlaBasemap />
-      <Recenter lat={center[0]} lng={center[1]} />
+      <Recenter lat={center[0]} lng={center[1]} recenterKey={recenterKey} />
+      {trail && trail.length >= 2 ? (
+        <Polyline positions={[...trail]} color="#1475FF" weight={3} opacity={0.85} />
+      ) : null}
+      {destination ? (
+        <Marker
+          position={[destination.latitude, destination.longitude]}
+          icon={destinationIcon}
+        >
+          <Popup>
+            <strong>{destination.label ?? "Destination hospital"}</strong>
+          </Popup>
+        </Marker>
+      ) : null}
       {dots.map((dot) => (
         <Marker
           key={dot.id}

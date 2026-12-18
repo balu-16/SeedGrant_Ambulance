@@ -10,6 +10,8 @@ export interface Ambulance {
   id: string;
   vehicleNumber: string;
   hospital: string;
+  /** Backend hospital id picked from the registry (lookup by id, not name). */
+  hospitalId?: string;
   controlCenter: string;
 }
 export interface EmergencyContact {
@@ -34,7 +36,13 @@ export interface LocationSnapshot {
   junction: Junction;
 }
 export type EventKind =
-  "started" | "requested" | "granted" | "released" | "crossed" | "ended";
+  | "started"
+  | "requested"
+  | "acknowledged"
+  | "override_hold"
+  | "released"
+  | "crossed"
+  | "ended";
 export interface PriorityEvent {
   id: string;
   kind: EventKind;
@@ -53,7 +61,7 @@ export interface EmergencySession {
   status: "active" | "completed" | "cancelled" | "timed_out";
   junctionsCrossed: number;
   events: PriorityEvent[];
-  priority: "standby" | "requested" | "granted" | "released";
+  priority: "standby" | "requested" | "acknowledged" | "released";
   location: LocationSnapshot;
 }
 export interface Settings {

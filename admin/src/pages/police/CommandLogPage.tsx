@@ -56,8 +56,12 @@ export function PoliceCommandLogPage() {
   const item = currentNavItem(pathname, (user?.role ?? "police") as PortalRole);
 
   const junctionIds = useMemo(() => user?.junction_ids ?? [], [user]);
+  const isAdmin = (user?.role ?? "").trim().toLowerCase() === "admin";
   const junctions = useQuery({ queryKey: ["junctions"], queryFn: listJunctions });
-  const mine = (junctions.data ?? []).filter((j) => junctionIds.includes(j.id));
+  // ADMIN sees every junction; POLICE is scoped to assigned junctions.
+  const mine = isAdmin
+    ? (junctions.data ?? [])
+    : (junctions.data ?? []).filter((j) => junctionIds.includes(j.id));
   const nameByJunction = new Map(mine.map((j) => [j.id, j.name]));
 
   const [junctionId, setJunctionId] = useState("");
@@ -97,7 +101,7 @@ export function PoliceCommandLogPage() {
           value={junctionId}
           onChange={setJunctionId}
           options={[
-            { value: "", label: "All my junctions" },
+            { value: "", label: isAdmin ? "All junctions" : "All my junctions" },
             ...mine.map((j) => ({ value: j.id, label: j.name })),
           ]}
         />

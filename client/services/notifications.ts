@@ -23,6 +23,11 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 
 import { isApiEnabled, request } from "./api";
+import {
+  prependInboxItem as prependInboxItemPure,
+  type NotificationPrefs,
+  type PushInboxItem,
+} from "../utils/pushRouting";
 
 /** Local cache of the last issued token (runtime use; EXPO_PUSH_TOKEN stays manual). */
 export const PUSH_TOKEN_KEY = "ambulance-driver:push-token:v1";
@@ -228,6 +233,64 @@ export async function getCachedPushToken(): Promise<string | null> {
     return await AsyncStorage.getItem(PUSH_TOKEN_KEY);
   } catch {
     return null;
+  }
+}
+
+// ---- Notification preferences (server truth: /admin/notification-prefs) ----
+// Pure definitions live in utils/pushRouting.ts (node-testable); re-exported
+// here so existing imports from this service keep working.
+export {
+  NOTIFICATION_PREFS,
+  PUSH_INBOX_MAX,
+  prependInboxItem,
+  routeForPushData,
+  toInboxItem,
+  withPrefDefaults,
+  type NotificationPrefs,
+  type PushData,
+  type PushInboxItem,
+} from "../utils/pushRouting";
+
+/** GET /admin/notification-prefs — absent row = enabled (server default). */
+export async function getNotificationPrefs(): Promise<NotificationPrefs> {
+  return request<NotificationPrefs>("/admin/notification-prefs");
+}
+
+/** PUT /admin/notification-prefs — replaces this user's mute switches. */
+export async function saveNotificationPrefs(
+  prefs: NotificationPrefs,
+): Promise<NotificationPrefs> {
+  return request<NotificationPrefs>("/admin/notification-prefs", {
+    method: "PUT",
+    body: { prefs },
+  });
+}
+
+export const PUSH_INBOX_KEY = "ambulance-driver:push-inbox:v1";
+
+/** Persist a foreground/tapped push so it stays readable in-app. */
+export async function recordPushToInbox(item: PushInboxItem): Promise<void> {
+  try {
+    const raw = await AsyncStorage.getItem(PUSH_INBOX_KEY);
+    const list = raw ? (JSON.parse(raw) as PushInboxItem[]) : [];
+    await AsyncStorage.setItem(
+      PUSH_INBOX_KEY,
+      JSON.stringify(
+        prependInboxItemPure(Array.isArray(list) ? list : [], item),
+      ),
+    );
+  } catch {
+    /* inbox is best-effort; the OS banner already showed the push */
+  }
+}
+
+export async function listPushInbox(): Promise<PushInboxItem[]> {
+  try {
+    const raw = await AsyncStorage.getItem(PUSH_INBOX_KEY);
+    const list = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(list) ? (list as PushInboxItem[]) : [];
+  } catch {
+    return [];
   }
 }
 

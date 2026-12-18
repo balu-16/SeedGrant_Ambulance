@@ -102,3 +102,86 @@ export function timelineTone(status: string): TimelineItem["tone"] {
   const tone = statusTone(status);
   return tone === "purple" ? "blue" : tone;
 }
+
+/** Notification event keys a user can mute (mirrors server NOTIFICATION_EVENT_KEYS). */
+export const NOTIFICATION_PREF_OPTIONS: readonly {
+  key: string;
+  label: string;
+  detail: string;
+}[] = [
+  {
+    key: "session_started",
+    label: "Emergency started",
+    detail: "When an emergency session starts.",
+  },
+  {
+    key: "session_ended",
+    label: "Emergency ended",
+    detail: "When an emergency session ends or times out.",
+  },
+  {
+    key: "priority_granted",
+    label: "Priority updates",
+    detail: "When a junction receives or acknowledges a priority request.",
+  },
+  {
+    key: "officer_override",
+    label: "Officer overrides",
+    detail: "When an officer holds or releases priority manually.",
+  },
+];
+
+/** Pure: fill partial server prefs with enabled defaults for known keys. */
+export function withNotificationDefaults(
+  prefs: Record<string, boolean> | null | undefined,
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const p of NOTIFICATION_PREF_OPTIONS) out[p.key] = prefs?.[p.key] ?? true;
+  return out;
+}
+
+/**
+ * Peak-hours rows for the analytics chart (M30): the server's 24-bucket
+ * hourly histogram rendered as "00:00".."23:00" bars. Missing/short data
+ * pads with zeroes; non-finite values count as 0.
+ */
+export function peakHourRows(
+  histogram: readonly number[] | null | undefined,
+): { label: string; value: number }[] {
+  return Array.from({ length: 24 }, (_, h) => ({
+    label: `${String(h).padStart(2, "0")}:00`,
+    value: Number.isFinite(histogram?.[h]) ? Math.max(0, histogram![h]) : 0,
+  }));
+}
+
+/**
+ * Readable timeline label for an audit/command event (M27): patient
+ * handoffs read as "Patient handoff · severity X — notes" when the server
+ * includes detail; raw action codes are humanized, never dumped as JSON.
+ */
+export function timelineEventLabel(event: {
+  kind: string;
+  type: string;
+  approach?: string | null;
+  detail?: Record<string, unknown> | null;
+}): string {
+  const detail = event.detail ?? {};
+  const text = (v: unknown): string | null =>
+    typeof v === "string" && v.trim() ? v.trim() : null;
+  if (event.kind === "audit" && event.type === "emergency.patient") {
+    const severity = text(detail.severity);
+    const notes = text(detail.notes) ?? text(detail.note);
+    return [
+      "Patient handoff",
+      severity ? `severity ${severity}` : null,
+      notes ? `— ${notes}` : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  const human = event.type
+    .replace(/^emergency\./, "")
+    .replaceAll("_", " ")
+    .replace(/^\w/, (c) => c.toUpperCase());
+  return event.approach ? `${human} · ${event.approach}` : human;
+}

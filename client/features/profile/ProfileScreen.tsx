@@ -42,7 +42,16 @@ import {
   retrackBackendSession,
   stopActiveBackendSession,
 } from "@/services/emergency";
-import { unregisterTokenFromBackend } from "@/services/notifications";
+import {
+  getNotificationPrefs,
+  listPushInbox,
+  NOTIFICATION_PREFS,
+  saveNotificationPrefs,
+  unregisterTokenFromBackend,
+  withPrefDefaults,
+  type NotificationPrefs,
+  type PushInboxItem,
+} from "@/services/notifications";
 import type { Ambulance, Driver, EmergencyContact } from "@/types/models";
 type Dialog =
   | "driver"
@@ -172,80 +181,90 @@ function ProfileEditor({
   const [ambulance, setAmbulance] = useState<Ambulance>({ ...state.ambulance });
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
-  /** Sync local edits to the backend profile; surfaces errors inline. */
-  function syncBackendProfile(patch: {
+  const [saving, setSaving] = useState(false);
+  /**
+   * Truthful save (M13): when backend-linked, the server PATCH must succeed
+   * BEFORE anything is claimed saved — the sheet stays open on failure.
+   * apiUpdateProfile sends the full object (server replaces every field),
+   * merging this patch over a fresh GET so untouched fields never wipe.
+   */
+  async function syncBackendProfile(patch: {
     name: string;
     phone: string;
     region: string;
     hospital: string;
     control_center: string;
-  }) {
-    // The server's ProfileIn replaces every field, so send the full known
-    // set (driver + ambulance halves) instead of a partial patch.
+  }): Promise<boolean> {
     setSaved("");
-    void isBackendLinked()
-      .then((linked) => (linked ? apiUpdateProfile(patch) : undefined))
-      .then((res) => {
-        if (res) setSaved("Saved to control center.");
-      })
-      .catch((e: unknown) =>
-        setError(
-          e instanceof Error ? e.message : "Sync failed. Local copy kept.",
-        ),
+    const linked = await isBackendLinked().catch(() => false);
+    if (!linked) return true; // device-only save; copy says so
+    try {
+      await apiUpdateProfile(patch);
+      return true;
+    } catch (e: unknown) {
+      setError(
+        `Not saved to the control center: ${e instanceof Error ? e.message : "sync failed"}. Your changes were NOT saved — reconnect and try again.`,
       );
+      return false;
+    }
   }
-  function save() {
+  async function save() {
+    if (saving) return;
+    setError("");
     if (kind === "driver") {
+      // Email is read-only (administrator-managed) — not part of validation.
       if (
         !driver.name.trim() ||
         !driver.region.trim() ||
-        !/^\S+@\S+\.\S+$/.test(driver.email.trim()) ||
         !/^[+\d ()-]{7,20}$/.test(driver.phone.trim())
       ) {
-        setError("Enter a name, region, valid email, and phone number.");
+        setError("Enter a name, region, and phone number.");
         return;
       }
-      dispatch({
-        type: "driver",
-        patch: {
-          name: driver.name.trim(),
-          email: driver.email.trim(),
-          phone: driver.phone.trim(),
-          region: driver.region.trim(),
-        },
-      });
-      syncBackendProfile({
+      setSaving(true);
+      const ok = await syncBackendProfile({
         name: driver.name.trim(),
         phone: driver.phone.trim(),
         region: driver.region.trim(),
         hospital: state.ambulance.hospital,
         control_center: state.ambulance.controlCenter,
       });
-    } else {
-      if (
-        ![
-          ambulance.vehicleNumber,
-          ambulance.hospital,
-          ambulance.controlCenter,
-        ].every((v) => v.trim())
-      ) {
-        setError("Please complete all ambulance details.");
-        return;
-      }
+      setSaving(false);
+      if (!ok) return; // sheet stays open; local copy untouched
       dispatch({
-        type: "ambulance",
+        type: "driver",
         patch: {
-          vehicleNumber: ambulance.vehicleNumber.trim(),
-          hospital: ambulance.hospital.trim(),
-          controlCenter: ambulance.controlCenter.trim(),
+          name: driver.name.trim(),
+          phone: driver.phone.trim(),
+          region: driver.region.trim(),
         },
       });
-      syncBackendProfile({
+    } else {
+      if (
+        ![ambulance.hospital, ambulance.controlCenter].every((v) => v.trim())
+      ) {
+        setError("Please complete the hospital and control center.");
+        return;
+      }
+      setSaving(true);
+      const ok = await syncBackendProfile({
         name: state.driver.name,
         phone: state.driver.phone,
         region: state.driver.region,
         hospital: ambulance.hospital.trim(),
         control_center: ambulance.controlCenter.trim(),
+      });
+      setSaving(false);
+      if (!ok) return; // sheet stays open; local copy untouched
+      dispatch({
+        type: "ambulance",
+        patch: {
+          // Free-text hospital edit drops any by-id pick (name no longer
+          // identifies the registry row); use Home's picker to re-link.
+          hospital: ambulance.hospital.trim(),
+          hospitalId: undefined,
+          controlCenter: ambulance.controlCenter.trim(),
+        },
       });
     }
     onClose();
@@ -253,8 +272,8 @@ function ProfileEditor({
   return (
     <>
       <Txt muted>
-        Changes save on this device and sync to the control center when
-        backend-linked.
+        Changes save to the control center when backend-linked. If the save
+        fails, this sheet stays open and nothing is claimed saved.
       </Txt>
       {kind === "driver" ? (
         <>
@@ -270,8 +289,12 @@ function ProfileEditor({
             keyboardType="email-address"
             autoCapitalize="none"
             maxLength={120}
-            onChangeText={(email) => setDriver({ ...driver, email })}
+            editable={false}
           />
+          <Txt muted style={{ fontSize: 11 }}>
+            Your login email is set by your hospital administrator and cannot be
+            changed here.
+          </Txt>
           <Field
             label="Phone number"
             value={driver.phone}
@@ -292,10 +315,12 @@ function ProfileEditor({
             label="Vehicle number"
             value={ambulance.vehicleNumber}
             maxLength={30}
-            onChangeText={(vehicleNumber) =>
-              setAmbulance({ ...ambulance, vehicleNumber })
-            }
+            editable={false}
           />
+          <Txt muted style={{ fontSize: 11 }}>
+            Your assigned vehicle is managed by your administrator and cannot be
+            changed here.
+          </Txt>
           <Field
             label="Assigned hospital"
             value={ambulance.hospital}
@@ -320,8 +345,113 @@ function ProfileEditor({
         </Txt>
       )}
       {saved && <Txt style={{ color: c.green }}>{saved}</Txt>}
-      <Button title="Save Changes" icon="check" onPress={save} />
+      <Button
+        title={saving ? "Saving…" : "Save Changes"}
+        icon="check"
+        disabled={saving}
+        onPress={() => void save()}
+      />
       <Button title="Cancel" tone="quiet" icon="close" onPress={onClose} />
+    </>
+  );
+}
+/** Notification preferences + recent-alerts inbox (Settings sheet). */
+function NotificationPrefsEditor() {
+  const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);
+  const [inbox, setInbox] = useState<PushInboxItem[]>([]);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const server = await getNotificationPrefs();
+        if (!cancelled) setPrefs(withPrefDefaults(server));
+      } catch (e: unknown) {
+        if (!cancelled)
+          setError(
+            e instanceof Error
+              ? e.message
+              : "Couldn't load notification preferences.",
+          );
+      }
+      const items = await listPushInbox();
+      if (!cancelled) setInbox(items.slice(0, 5));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  async function save() {
+    if (!prefs || busy) return;
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const saved = await saveNotificationPrefs(prefs);
+      setPrefs(withPrefDefaults(saved));
+      setStatus("Notification preferences saved.");
+    } catch (e: unknown) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Couldn't save notification preferences.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Txt style={{ fontWeight: "700" }}>Notifications</Txt>
+      <Txt muted>
+        Choose which alerts reach this device. Preferences are stored on your
+        account on the control center and apply to push delivery.
+      </Txt>
+      {error ? (
+        <Txt accessibilityRole="alert" style={{ color: c.red }}>
+          {error}
+        </Txt>
+      ) : null}
+      {prefs === null && !error ? <Txt muted>Loading preferences…</Txt> : null}
+      {NOTIFICATION_PREFS.map((p) => (
+        <Row key={p.key}>
+          <View style={{ flex: 1 }}>
+            <Txt style={{ fontWeight: "600" }}>{p.label}</Txt>
+            <Txt muted>{p.detail}</Txt>
+          </View>
+          <Switch
+            accessibilityLabel={p.label}
+            value={prefs?.[p.key] ?? true}
+            disabled={!prefs || busy}
+            onValueChange={(v) =>
+              setPrefs((cur) => (cur ? { ...cur, [p.key]: v } : cur))
+            }
+            trackColor={{ true: c.blue }}
+          />
+        </Row>
+      ))}
+      {status ? (
+        <Txt style={{ color: c.green, fontWeight: "600" }}>{status}</Txt>
+      ) : null}
+      <Button
+        title={busy ? "Saving…" : "Save Notification Preferences"}
+        icon="check"
+        disabled={!prefs || busy}
+        onPress={() => void save()}
+      />
+      <Txt style={{ fontWeight: "700" }}>Recent alerts on this device</Txt>
+      {inbox.length === 0 ? (
+        <Txt muted>No alerts received on this device yet.</Txt>
+      ) : (
+        inbox.map((item) => (
+          <View key={item.id}>
+            <Txt style={{ fontWeight: "600" }}>{item.title}</Txt>
+            {item.body ? <Txt muted>{item.body}</Txt> : null}
+          </View>
+        ))
+      )}
     </>
   );
 }
@@ -677,6 +807,10 @@ export default function ProfileScreen() {
             tone={driver.onDuty ? "green" : "muted"}
           />
         </Row>
+        <Txt muted style={{ fontSize: 11 }}>
+          Duty status shown here is a device preference — your actual assignment
+          is managed by your administrator.
+        </Txt>
       </Card>
       <Card style={{ gap: 8, padding: 12 }}>
         <SectionTitle
@@ -808,7 +942,11 @@ export default function ProfileScreen() {
             <Row>
               <View style={{ flex: 1 }}>
                 <Txt style={{ fontWeight: "600" }}>Emergency confirmations</Txt>
-                <Txt muted>Confirm before starting or stopping.</Txt>
+                <Txt muted>
+                  On by default: ask before starting or stopping an emergency,
+                  so a stray tap cannot start or end one. Turn off only if you
+                  accept that risk.
+                </Txt>
               </View>
               <Switch
                 accessibilityLabel="Emergency confirmations"
@@ -819,6 +957,7 @@ export default function ProfileScreen() {
                 trackColor={{ true: c.blue }}
               />
             </Row>
+            <NotificationPrefsEditor />
           </>
         )}
         {dialog === "password" && (

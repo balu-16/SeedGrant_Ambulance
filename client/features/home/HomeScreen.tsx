@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Image,
   Platform,
@@ -44,6 +44,8 @@ import {
   backendStart,
   backendStop,
   apiMyAmbulance,
+  driverEventFromCommand,
+  subscribeEmergencyEvents,
   retrackBackendSession,
   stopActiveBackendSession,
   type NearbyJunction,
@@ -55,6 +57,8 @@ import {
   outboxLength,
 } from "@/services/background-location";
 import {
+  getCurrentFixOnce,
+  hasGpsPermission,
   requestGpsPermission,
   watchGps,
   type GpsFix,
@@ -68,7 +72,7 @@ import {
 } from "@/services/routing";
 import { EMPTY_LOCATION } from "@/services/defaultState";
 import { duration } from "@/utils/format";
-import type { EmergencyContact, EventKind } from "@/types/models";
+import type { EmergencyContact } from "@/types/models";
 
 /** Backend terminal statuses — the server session is gone when one arrives. */
 const TERMINAL_BACKEND_STATUSES = new Set([
@@ -155,6 +159,7 @@ export default function HomeScreen() {
     | "events"
     | "connection"
     | "start"
+    | "startFailed"
     | "stop"
     | "ended"
     | "patient"
@@ -162,6 +167,12 @@ export default function HomeScreen() {
     | "notify"
     | null
   >(null);
+  const [startError, setStartError] = useState("");
+  const [patientStatus, setPatientStatus] = useState<{
+    kind: "idle" | "sending" | "sent" | "error";
+    msg: string;
+  }>({ kind: "idle", msg: "" });
+  const [smsStatus, setSmsStatus] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const activeId = active?.id;
   const persistedBackendSessionId = active?.backendSessionId;
@@ -195,6 +206,16 @@ export default function HomeScreen() {
         if (cancelled) return;
         if (cur.active) {
           setBackendSessionId(cur.session_id);
+          // Contract #1 also surfaces the latest ack/override in status.
+          const curEvent = driverEventFromCommand(
+            "command" in cur ? cur.command : undefined,
+            Date.now(),
+          );
+          if (curEvent && !seenBackendCommandsRef.current.has(curEvent.id)) {
+            seenBackendCommandsRef.current.add(curEvent.id);
+            if (hasActiveSession)
+              dispatch({ type: "sessionEvent", event: curEvent });
+          }
           // Use the API-recorded hospital for a restored session so the
           // route destination is not guessed from a stale local default.
           if ("hospital" in cur && cur.hospital)
@@ -269,6 +290,31 @@ export default function HomeScreen() {
   const liveFixAt = liveFix?.at ?? 0;
   const [gpsLive, setGpsLive] = useState(false);
   const [gpsMode, setGpsMode] = useState<"live" | "stale">("stale");
+  // GPS permission denied (idle or mid-emergency): surfaced with a path to
+  // settings / retry — the emergency itself never dead-ends on it.
+  const [gpsDenied, setGpsDenied] = useState(false);
+  const [idleFix, setIdleFix] = useState<GpsFix | null>(null);
+  const loadIdleFix = useCallback(async () => {
+    const fix = await getCurrentFixOnce();
+    setIdleFix(fix);
+    setGpsDenied(fix === null && !(await hasGpsPermission()));
+    return fix;
+  }, []);
+  // Idle location load: the Current Location card + route origin should show
+  // a real fix before any emergency starts, not "Waiting for GPS" forever.
+  useEffect(() => {
+    if (active) return;
+    let cancelled = false;
+    void (async () => {
+      const fix = await getCurrentFixOnce();
+      if (cancelled) return;
+      setIdleFix(fix);
+      if (!fix) setGpsDenied(!(await hasGpsPermission()));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [active]);
   const [bgMode, setBgMode] = useState<string | null>(null);
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
@@ -278,10 +324,13 @@ export default function HomeScreen() {
     let watch: { stop: () => void } | null = null;
     let cancelled = false;
     let staleTimer: ReturnType<typeof setTimeout> | null = null;
-    void requestGpsPermission().then(() => {
+    void requestGpsPermission().then((granted) => {
       if (cancelled) return;
+      setGpsDenied(!granted);
+      if (!granted) return undefined;
       return watchGps((fix) => {
         if (cancelled) return;
+        setGpsDenied(false);
         setLiveFix({ fix, at: Date.now() });
         setGpsLive(true);
         setGpsMode("live");
@@ -345,7 +394,7 @@ export default function HomeScreen() {
     (liveFresh.accuracy ?? Infinity) <= MAX_USABLE_ACCURACY_M;
   // Backend truth for the priority card (null = no command seen yet this session).
   const [backendPriority, setBackendPriority] = useState<
-    "requested" | "released" | null
+    "requested" | "acknowledged" | "override" | "released" | null
   >(null);
   const [stopPending, setStopPending] = useState(false);
   const seenBackendCommandsRef = useRef<Set<string>>(new Set());
@@ -415,46 +464,28 @@ export default function HomeScreen() {
         setLastLatencyMs(Date.now() - t0);
         setNearbyJunction(res.nearby?.[0] ?? null);
         const t = res.command?.type ?? "";
-        const kind: EventKind | null =
-          t === "PRIORITY_REQUEST" || t === "REISSUE"
-            ? "requested"
-            : t === "ACK_CONFIRMED"
-              ? "granted"
-              : t === "RELEASE_PRIORITY" ||
-                  t === "FORCE_RELEASE" ||
-                  t === "OVERRIDE_HOLD"
-                ? "released"
-                : null;
+        // Contract #1: ACK_CONFIRMED (ack:<id>) / OVERRIDE_HOLD
+        // (override:<id>) surface here; dedupe by event id below +
+        // in the reducer. An ack is never narrated as a physical green.
+        const mapped = driverEventFromCommand(res.command, Date.now());
         if (
           !res.duplicate &&
           res.should_publish !== false &&
-          kind &&
+          mapped &&
           res.command &&
           !seenBackendCommandsRef.current.has(res.command.id)
         ) {
           seenBackendCommandsRef.current.add(res.command.id);
           // The events sheet shows the backend's real command stream.
-          dispatch({
-            type: "sessionEvent",
-            event: {
-              id: res.command.id,
-              kind,
-              timestamp: Date.now(),
-              approach: res.command.approach,
-            },
-          });
+          dispatch({ type: "sessionEvent", event: mapped });
         }
-        if (
-          t === "PRIORITY_REQUEST" ||
-          t === "ACK_CONFIRMED" ||
-          t === "REISSUE"
-        ) {
+        if (t === "PRIORITY_REQUEST" || t === "REISSUE") {
           setBackendPriority("requested");
-        } else if (
-          t === "RELEASE_PRIORITY" ||
-          t === "OVERRIDE_HOLD" ||
-          t === "FORCE_RELEASE"
-        ) {
+        } else if (t === "ACK_CONFIRMED") {
+          setBackendPriority("acknowledged");
+        } else if (t === "OVERRIDE_HOLD") {
+          setBackendPriority("override");
+        } else if (t === "RELEASE_PRIORITY" || t === "FORCE_RELEASE") {
           setBackendPriority("released");
         }
         if (TERMINAL_BACKEND_STATUSES.has(res.status)) {
@@ -486,22 +517,54 @@ export default function HomeScreen() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [backendSessionId, liveFixAt, gpsUsable]);
+  // Opportunistic SSE (contract #7): live ack/override events arrive here
+  // between GPS posts; polling above stays the guaranteed fallback and
+  // both paths dedupe by event id (seen set + reducer).
+  useEffect(() => {
+    if (!backendSessionId || !active) return;
+    const unsubscribe = subscribeEmergencyEvents(backendSessionId, (event) => {
+      if (seenBackendCommandsRef.current.has(event.id)) return;
+      seenBackendCommandsRef.current.add(event.id);
+      dispatch({ type: "sessionEvent", event });
+      if (event.kind === "requested") setBackendPriority("requested");
+      else if (event.kind === "acknowledged")
+        setBackendPriority("acknowledged");
+      else if (event.kind === "override_hold") setBackendPriority("override");
+      else if (event.kind === "released") setBackendPriority("released");
+    });
+    return unsubscribe;
+  }, [backendSessionId, active, dispatch]);
   // When a backend session is feeding, the priority card shows backend truth —
   // the command stream from the GPS response, never a local guess.
   const backendDriving = !!backendSessionId && !!active;
   const priority = backendDriving
-    ? backendPriority === "requested"
-      ? "Signal Priority Sent"
-      : backendPriority === "released"
-        ? "Priority Released"
-        : "No priority requested"
-    : active?.priority === "granted"
-      ? "Green Signal Granted"
+    ? backendPriority === "acknowledged"
+      ? "Acknowledged by junction"
+      : backendPriority === "override"
+        ? "Held by officer"
+        : backendPriority === "requested"
+          ? "Signal Priority Sent"
+          : backendPriority === "released"
+            ? "Priority Released"
+            : "No priority requested"
+    : active?.priority === "acknowledged"
+      ? "Acknowledged by junction"
       : active?.priority === "requested"
         ? "Signal Priority Sent"
         : active?.priority === "released"
           ? "Priority Released"
           : "Ready for Emergency";
+  const priorityDetail = !active
+    ? "No priority requested"
+    : priority === "Acknowledged by junction"
+      ? "The junction device received your request. Signal timing is controlled by the junction."
+      : priority === "Held by officer"
+        ? "An officer is holding priority at the junction. Watch Emergency Events for updates."
+        : priority === "Signal Priority Sent"
+          ? "Waiting for the junction to acknowledge your request."
+          : priority === "Priority Released"
+            ? "Priority has been released."
+            : "Priority is requested automatically as you approach a junction.";
   const startingRef = useRef(false);
   const gpsPostInFlightRef = useRef(false);
   const lastGpsPostAtRef = useRef(0);
@@ -539,7 +602,13 @@ export default function HomeScreen() {
   const effectiveHospitalName =
     restoredHospital ?? active?.hospital ?? state.ambulance.hospital;
   const destination: LatLon | null = (() => {
-    const match = hospitalOptions.find((h) => h.name === effectiveHospitalName);
+    // By id first (picker stores hospitalId): an exact-name match is only
+    // the free-text fallback when no id was ever picked.
+    const byId = state.ambulance.hospitalId
+      ? hospitalOptions.find((h) => h.id === state.ambulance.hospitalId)
+      : undefined;
+    const match =
+      byId ?? hospitalOptions.find((h) => h.name === effectiveHospitalName);
     if (
       match &&
       typeof match.latitude === "number" &&
@@ -556,12 +625,14 @@ export default function HomeScreen() {
   })();
   const origin: LatLon | null = liveFresh
     ? { latitude: liveFresh.latitude, longitude: liveFresh.longitude }
-    : active
-      ? {
-          latitude: active.location.latitude,
-          longitude: active.location.longitude,
-        }
-      : null;
+    : idleFix
+      ? { latitude: idleFix.latitude, longitude: idleFix.longitude }
+      : active
+        ? {
+            latitude: active.location.latitude,
+            longitude: active.location.longitude,
+          }
+        : null;
   // Ola route/ETA via driver API — computed once in Home and shared with
   // the card and the route sheet. Uses a fresh usable GPS fix only.
   const routeOrigin: LatLon | null =
@@ -706,14 +777,27 @@ export default function HomeScreen() {
       ? ` Live location: https://www.openstreetmap.org/?mlat=${coords.latitude}&mlon=${coords.longitude}#map=16/${coords.latitude}/${coords.longitude}`
       : "";
     try {
+      const available = await SMS.isAvailableAsync().catch(() => false);
+      if (!available) {
+        setSmsStatus(
+          "SMS is not available on this device, so no message was prepared. You can call your contacts from the contacts list instead.",
+        );
+        return;
+      }
       await SMS.sendSMSAsync(
         notifyContacts.map((contact) => contact.phone),
         `Emergency response in progress via SeedGrant.${url}`,
       );
+      // expo-sms opens the composer; it cannot tell us whether the driver
+      // actually sent. Say exactly that — never claim "sent".
+      setSmsStatus(
+        "SMS composer opened with your message ready. It is sent only when you press send in your messaging app.",
+      );
     } catch {
-      /* SMS unavailable or handoff dismissed — silently no-op */
+      setSmsStatus(
+        "Couldn't open SMS, so no message was prepared. Your emergency session is unaffected — you can call your contacts instead.",
+      );
     }
-    setDialog(null);
   };
   const start = () => {
     if (startingRef.current) return; // no double-tap: two backendStarts
@@ -762,7 +846,11 @@ export default function HomeScreen() {
           }
           try {
             const amb = await apiMyAmbulance();
-            const s = await backendStart(amb.id, state.ambulance.hospital);
+            const s = await backendStart(
+              amb.id,
+              state.ambulance.hospital,
+              state.ambulance.hospitalId,
+            );
             setBackendSessionId(s.session_id);
             setRestoredHospital(
               (s.hospital ?? state.ambulance.hospital) as string | null,
@@ -804,10 +892,16 @@ export default function HomeScreen() {
                 maybeNotifyContacts();
               } else {
                 // No backend session — do NOT start a local-only emergency
-                // silently. Surface the failure so the driver retries.
+                // silently, and never fake an "Emergency Ended" dialog.
+                // Surface the failure so the driver retries.
                 setBackendSessionId(null);
                 setBackendError(true);
-                setDialog("ended");
+                setStartError(
+                  startError instanceof Error
+                    ? startError.message
+                    : "The control center could not start this emergency.",
+                );
+                setDialog("startFailed");
               }
             } catch (currentError) {
               const isNetworkFailure = (error: unknown) =>
@@ -827,7 +921,12 @@ export default function HomeScreen() {
               } else {
                 setBackendSessionId(null);
                 setBackendError(true);
-                setDialog("ended");
+                setStartError(
+                  startError instanceof Error
+                    ? startError.message
+                    : "The control center could not start this emergency.",
+                );
+                setDialog("startFailed");
               }
             }
           }
@@ -979,12 +1078,24 @@ export default function HomeScreen() {
           narrow={narrow}
           icon="map-marker"
           label="Current Location"
-          value={location.area}
+          value={
+            active
+              ? location.area
+              : idleFix
+                ? "Live GPS fix"
+                : gpsDenied
+                  ? "Location is off"
+                  : "Waiting for GPS"
+          }
           detail={
-            location.road ||
-            (liveFresh?.accuracy != null
-              ? `±${Math.round(liveFresh.accuracy)}m accuracy`
-              : "Waiting for a fix")
+            !active && idleFix
+              ? `±${Math.round(idleFix.accuracy ?? 0)}m accuracy`
+              : location.road ||
+                (liveFresh?.accuracy != null
+                  ? `±${Math.round(liveFresh.accuracy)}m accuracy`
+                  : gpsDenied
+                    ? "Turn on location to show your position"
+                    : "Waiting for a fix")
           }
           onPress={() => setDialog("route")}
         />
@@ -1018,11 +1129,7 @@ export default function HomeScreen() {
           icon="traffic-light"
           label="Priority Status"
           value={priority}
-          detail={
-            active
-              ? "Traffic signal turning green for your direction"
-              : "No priority requested"
-          }
+          detail={priorityDetail}
           green={!!active}
           onPress={() => setDialog("events")}
         />
@@ -1166,13 +1273,15 @@ export default function HomeScreen() {
         <Txt muted style={{ fontSize: 10 }}>
           {!linked
             ? "Backend not linked — location stays on this device"
-            : backendDriving && !gpsUsable
-              ? "Backend linked · Weak GPS — waiting for a usable fix"
-              : backendDriving && backendError
-                ? "Backend linked · Live GPS · connection issues, retrying"
-                : backendDriving
-                  ? "Backend linked · Live GPS"
-                  : "Backend linked"}
+            : gpsDenied
+              ? "Location is off — tap Current Location for help turning it on"
+              : backendDriving && !gpsUsable
+                ? "Backend linked · Weak GPS — waiting for a usable fix"
+                : backendDriving && backendError
+                  ? "Backend linked · Live GPS · connection issues, retrying"
+                  : backendDriving
+                    ? "Backend linked · Live GPS"
+                    : "Backend linked"}
         </Txt>
       </Row>
       <Sheet
@@ -1186,15 +1295,17 @@ export default function HomeScreen() {
                 ? "Control Center Connection"
                 : dialog === "start"
                   ? "Start Emergency?"
-                  : dialog === "ended"
-                    ? "Emergency Ended"
-                    : dialog === "patient"
-                      ? "Patient Handoff"
-                      : dialog === "hospital"
-                        ? "Destination Hospital"
-                        : dialog === "notify"
-                          ? "Notify Emergency Contacts?"
-                          : "Stop Emergency?"
+                  : dialog === "startFailed"
+                    ? "Couldn't Start Emergency"
+                    : dialog === "ended"
+                      ? "Emergency Ended"
+                      : dialog === "patient"
+                        ? "Patient Handoff"
+                        : dialog === "hospital"
+                          ? "Destination Hospital"
+                          : dialog === "notify"
+                            ? "Notify Emergency Contacts?"
+                            : "Stop Emergency?"
         }
         onClose={() => setDialog(null)}
       >
@@ -1248,6 +1359,26 @@ export default function HomeScreen() {
                   : location.junction.name || "waiting for backend data"}
               </Txt>
             </Card>
+            {gpsDenied && (
+              <Card>
+                <Txt style={{ fontWeight: "600" }}>
+                  Location is off — your emergency controls still work, but live
+                  tracking and priority need GPS.
+                </Txt>
+                <Button
+                  title="Turn on Location"
+                  tone="quiet"
+                  icon="map-marker"
+                  onPress={() => void Linking.openSettings()}
+                />
+                <Button
+                  title="Retry"
+                  tone="quiet"
+                  icon="refresh"
+                  onPress={() => void loadIdleFix()}
+                />
+              </Card>
+            )}
             <Txt muted>
               {gpsMode === "live"
                 ? "Live GPS + Ola route. No data is fabricated."
@@ -1335,6 +1466,30 @@ export default function HomeScreen() {
             />
           </>
         )}
+        {dialog === "startFailed" && (
+          <>
+            <Badge label="Not started" tone="red" />
+            <Txt>
+              The control center did not start this emergency
+              {startError ? `: ${startError}` : "."} Nothing is being tracked
+              and no priority was requested. Check your connection — or that
+              your ambulance has an assigned driver — then try again.
+            </Txt>
+            <Button
+              title="Try Again"
+              tone="red"
+              onPress={() => {
+                setDialog(null);
+                start();
+              }}
+            />
+            <Button
+              title="Close"
+              tone="quiet"
+              onPress={() => setDialog(null)}
+            />
+          </>
+        )}
         {dialog === "ended" && (
           <>
             <Badge label={`Session ${serverEnded ?? "ENDED"}`} tone="red" />
@@ -1356,12 +1511,16 @@ export default function HomeScreen() {
               hospitalOptions.map((h) => (
                 <Button
                   key={h.id}
-                  title={h.name}
+                  title={
+                    state.ambulance.hospitalId === h.id ? `${h.name} ✓` : h.name
+                  }
                   tone="quiet"
                   onPress={() => {
+                    // Pick by id: routing/ETA resolve from this registry
+                    // row, not from re-matching the name text later.
                     dispatch({
                       type: "ambulance",
-                      patch: { hospital: h.name },
+                      patch: { hospital: h.name, hospitalId: h.id },
                     });
                     setDialog("route");
                   }}
@@ -1399,18 +1558,52 @@ export default function HomeScreen() {
             />
             <Button
               title={
-                backendSessionId ? "Send Handoff" : "No Active Backend Session"
+                patientStatus.kind === "sending"
+                  ? "Sending…"
+                  : backendSessionId
+                    ? "Send Handoff"
+                    : "No Active Backend Session"
               }
               tone="red"
+              disabled={patientStatus.kind === "sending"}
               onPress={() => {
-                if (backendSessionId)
-                  void backendPatient(backendSessionId, {
-                    notes: patientNotes,
-                    severity: patientSeverity,
-                  }).catch(() => undefined);
-                setDialog(null);
+                if (!backendSessionId) {
+                  setPatientStatus({
+                    kind: "error",
+                    msg: "There is no active backend session to send this handoff to. Your notes stay on this screen — reconnect and send again.",
+                  });
+                  return;
+                }
+                setPatientStatus({ kind: "sending", msg: "" });
+                void backendPatient(backendSessionId, {
+                  notes: patientNotes,
+                  severity: patientSeverity,
+                })
+                  .then(() => {
+                    setPatientStatus({
+                      kind: "sent",
+                      msg: `Handoff sent to the control center (severity: ${patientSeverity || "not set"}).`,
+                    });
+                  })
+                  .catch((e: unknown) => {
+                    setPatientStatus({
+                      kind: "error",
+                      msg: `Handoff not sent: ${e instanceof Error ? e.message : "the control center could not be reached"}. Your notes are kept here — fix the connection and send again. The emergency continues either way.`,
+                    });
+                  });
               }}
             />
+            {patientStatus.msg ? (
+              <Txt
+                accessibilityRole="alert"
+                style={{
+                  color: patientStatus.kind === "error" ? c.red : c.green,
+                  fontWeight: "600",
+                }}
+              >
+                {patientStatus.msg}
+              </Txt>
+            ) : null}
             <Button
               title="Close"
               tone="quiet"
@@ -1428,6 +1621,11 @@ export default function HomeScreen() {
               An SMS with your live location will be prepared for each contact —
               you confirm sending in your messaging app.
             </Txt>
+            {smsStatus ? (
+              <Txt accessibilityRole="alert" style={{ fontWeight: "600" }}>
+                {smsStatus}
+              </Txt>
+            ) : null}
             <Button
               title="Send SMS"
               tone="red"
@@ -1435,10 +1633,13 @@ export default function HomeScreen() {
               onPress={() => void sendNotifySms()}
             />
             <Button
-              title="Not now"
+              title={smsStatus ? "Done" : "Not now"}
               tone="quiet"
               icon="close"
-              onPress={() => setDialog(null)}
+              onPress={() => {
+                setSmsStatus("");
+                setDialog(null);
+              }}
             />
           </>
         )}

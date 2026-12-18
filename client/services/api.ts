@@ -351,23 +351,41 @@ export async function apiGetProfile(): Promise<BackendProfile> {
 
 export async function apiUpdateProfile(
   patch: Partial<BackendProfile>,
+  current?: BackendProfile,
 ): Promise<BackendProfile> {
-  // Send only dirty fields — the server replaces the row, so sending "" for
-  // untouched fields would wipe them when the local copy is stale.
-  const body: Partial<BackendProfile> = {};
-  for (const k of [
-    "name",
-    "phone",
-    "region",
-    "hospital",
-    "control_center",
-  ] as const) {
-    if (patch[k] !== undefined) body[k] = patch[k];
-  }
+  // The server's ProfileIn REPLACES every field (omitted = ""), so a partial
+  // patch would wipe untouched fields. Contract-safe payload: start from the
+  // caller's known current profile (or fetch it), apply the patch, and send
+  // the FULL object. Callers without a current snapshot trigger a GET first.
+  const base: BackendProfile = current ?? (await apiGetProfile());
+  const body: BackendProfile = {
+    name: patch.name ?? base.name ?? "",
+    phone: patch.phone ?? base.phone ?? "",
+    region: patch.region ?? base.region ?? "",
+    hospital: patch.hospital ?? base.hospital ?? "",
+    control_center: patch.control_center ?? base.control_center ?? "",
+  };
   return request<BackendProfile>("/auth/profile", {
     method: "PATCH",
     body,
   });
+}
+
+/**
+ * Pure full-object payload builder (unit-test seam): patch wins per-field,
+ * missing fields fall back to `current`, never to "" when current has a value.
+ */
+export function buildProfilePayload(
+  current: BackendProfile,
+  patch: Partial<BackendProfile>,
+): BackendProfile {
+  return {
+    name: patch.name ?? current.name ?? "",
+    phone: patch.phone ?? current.phone ?? "",
+    region: patch.region ?? current.region ?? "",
+    hospital: patch.hospital ?? current.hospital ?? "",
+    control_center: patch.control_center ?? current.control_center ?? "",
+  };
 }
 
 // ---- Driver resources ----

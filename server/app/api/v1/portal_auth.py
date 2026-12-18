@@ -13,6 +13,7 @@ prod). The DB stores only SHA-256 hashes of both opaque tokens.
 """
 
 import hashlib
+import hmac
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -64,11 +65,17 @@ def _cookie_secure(request: Request) -> bool:
 
 def _cookie_common(request: Request) -> dict:
     s = get_settings()
+    # M6: in prod the SPA (Vercel) and API (Render) are different sites, so a
+    # SameSite=Lax cookie is withheld from the cross-site refresh POST and
+    # portal refresh dies. Prod therefore uses SameSite=None + Secure (the
+    # _origin_allowed allowlist + CSRF header still gate the endpoint).
+    # Non-prod keeps the configurable default (lax) for local dev.
+    samesite = "none" if s.is_prod else (s.PORTAL_COOKIE_SAMESITE or "lax").lower()
     return {
         "path": "/",
         "max_age": s.PORTAL_REFRESH_EXPIRE_DAYS * 86400,
         "secure": _cookie_secure(request),
-        "samesite": "lax",
+        "samesite": samesite,
         # host-only: no Domain attribute (deliberately omitted)
     }
 
@@ -237,7 +244,7 @@ async def portal_refresh(request: Request, db=Depends(get_db)):
     if sess is None:
         return _cleared(401, "UNAUTHORIZED", "Invalid or expired portal session", request)
     csrf = request.headers.get("x-csrf-token") or ""
-    if not csrf or _sha256(csrf) != (sess.csrf_token_hash or ""):
+    if not csrf or not hmac.compare_digest(_sha256(csrf), sess.csrf_token_hash or ""):
         return _cleared(401, "UNAUTHORIZED", "CSRF token mismatch", request)
     u = await get_user_by_id(db, sess.user_id)
     if not u or not u.is_active or str(u.role).lower() == "driver":
@@ -267,7 +274,7 @@ async def portal_logout(request: Request, db=Depends(get_db)):
     if sess is None:
         return _cleared(401, "UNAUTHORIZED", "Invalid or expired portal session", request)
     csrf = request.headers.get("x-csrf-token") or ""
-    if not csrf or _sha256(csrf) != (sess.csrf_token_hash or ""):
+    if not csrf or not hmac.compare_digest(_sha256(csrf), sess.csrf_token_hash or ""):
         return _cleared(401, "UNAUTHORIZED", "CSRF token mismatch", request)
     if sess.revoked_at is None:
         sess.revoked_at = datetime.now(UTC)

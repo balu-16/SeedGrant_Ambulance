@@ -23,5 +23,7 @@ NOTIFICATION_EVENT_KEYS = (
     "session_started",
     "session_ended",
     "priority_granted",
+    "priority_requested",
+    "junction_crossed",
     "officer_override",
 )

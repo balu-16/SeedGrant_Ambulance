@@ -52,7 +52,9 @@ in `.env.local` (see `.env.example`) to point at any other backend.
 - `.env.local` — your local override (e.g. the Render backend).
 - `.env.demo` — used by `npm run dev -- --mode demo` (Playwright): forces
   `VITE_API_URL=/api/v1` so the browser talks to the LOCAL demo backend
-  same-origin — the portal-auth cookies require it.
+  same-origin. Local dev keeps the portal cookies `SameSite=Lax`, so the
+  Vite proxy same-origin path is correct there; production instead uses
+  the absolute `VITE_API_URL` with `SameSite=None; Secure` cookies (below).
 
 ## Login flow (portal-auth, contract §1/§9)
 
@@ -121,14 +123,17 @@ Unit tests (`npm test`) need no backend — network calls are mocked.
 
 ## Production (Vercel)
 
-Standalone deployment: Vite `base` is `/`, and `vercel.json` rewrites
-`/api/(.*)` → `https://seedgrant-backend.onrender.com/api/$1` **before** the
-SPA fallback, so the portal and its portal-auth cookies are same-origin in
-production too. Create a Vercel project with Root Directory `admin/`, build
-`npm ci && npm run build`, output `dist`; no `VITE_API_URL` is required when
-using the rewrite (set it only to bypass the proxy). Add the Vercel URL to
-the backend's `CORS_ORIGINS` on Render (the refresh endpoint validates the
-`Origin` header against the allowlist).
+Standalone deployment: Vite `base` is `/`. Canonical production is
+cross-site: set `VITE_API_URL=https://seedgrant-backend.onrender.com/api/v1`
+so the portal calls the Render API directly with
+`credentials: "include"`. The backend (`ENVIRONMENT=prod`) sets the
+portal-auth cookies `SameSite=None; Secure` (required cross-site; the
+refresh endpoint is still gated by the `Origin` allowlist + CSRF header),
+so portal refresh works from Vercel. Create a Vercel project with Root
+Directory `admin/`, build `npm ci && npm run build`, output `dist`, and
+add the Vercel URL to the backend's `CORS_ORIGINS` on Render. (`vercel.json`
+also carries a same-origin `/api/(.*)` rewrite to Render as a fallback if
+`VITE_API_URL` is unset — do not rely on it as the production path.)
 
 ## Structure
 

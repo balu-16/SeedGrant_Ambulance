@@ -9,6 +9,7 @@ import { useAuth } from "@/app/auth-context";
 import { currentNavItem, type PortalRole } from "@/app/nav";
 import { PageHeader, SectionTitle } from "@/components/ui";
 import { PasswordCard } from "@/pages/shared/PasswordCard";
+import { NotificationPrefsCard } from "@/pages/shared/NotificationPrefsCard";
 
 export function PoliceSettingsPage() {
   const { user } = useAuth();
@@ -23,6 +24,9 @@ export function PoliceSettingsPage() {
       />
       <SectionTitle>Password</SectionTitle>
       <PasswordCard />
+
+      <SectionTitle>Notifications</SectionTitle>
+      <NotificationPrefsCard />
     </div>
   );
 }

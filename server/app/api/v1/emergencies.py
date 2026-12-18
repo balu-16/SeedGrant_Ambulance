@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 
@@ -175,17 +175,14 @@ async def gps(sid: uuid.UUID, body: GpsIn, db=Depends(get_db), user=Depends(get_
     db.add(pt)
     s.last_gps_at = pt.recorded_at
     await db.flush()
-    # previous distance map (single-step): compute per candidate inside service using last point
-    from sqlalchemy import select as _select
-
-    from app.models.junction import Junction
-
+    # previous distance map (single-step): compute per candidate inside service using last point.
+    # M34: bounding-box around the last point (expanded by the step length)
+    # instead of loading every active junction on every fix.
     prev_map = {}
     if last:
-        for j in (
-            (await db.execute(_select(Junction).where(Junction.is_active.is_(True))))
-            .scalars()
-            .all()
+        _step_m = haversine_m(last.latitude, last.longitude, body.latitude, body.longitude)
+        for j in await gps_service.nearby_junction_rows(
+            db, last.latitude, last.longitude, extra_m=_step_m + 1000.0
         ):
             prev_map[str(j.id)] = haversine_m(
                 last.latitude, last.longitude, j.latitude, j.longitude
@@ -209,17 +206,73 @@ async def gps(sid: uuid.UUID, body: GpsIn, db=Depends(get_db), user=Depends(get_
     if out["publish"]:
         await db.commit()
     cmd = out["command"]
+    # Contract #1: surface an already-acked / officer-held latest priority
+    # even when this fix itself minted nothing new (the device may have
+    # acked between fixes; the driver must see it on the next GPS response).
+    visible = gps_service.driver_visible_event(cmd)
+    if visible is None or visible["type"] == "PRIORITY_REQUEST":
+        latest_prio = (
+            (
+                await db.execute(
+                    select(EmergencyCommand)
+                    .where(
+                        EmergencyCommand.session_id == s.id,
+                        EmergencyCommand.command_type == "PRIORITY_REQUEST",
+                    )
+                    .order_by(desc(EmergencyCommand.created_at))
+                    .limit(1)
+                )
+            )
+            .scalar_one_or_none()
+        )
+        latest_visible = gps_service.driver_visible_event(latest_prio)
+        if latest_visible is not None and latest_visible["type"] in (
+            "ACK_CONFIRMED",
+            "OVERRIDE_HOLD",
+        ):
+            visible = latest_visible
     return {
         "success": True,
         "data": {
             "nearby": out["nearby"],
-            "command": {"id": str(cmd.id), "type": cmd.command_type, "approach": cmd.approach}
-            if cmd
-            else None,
+            "command": visible,
             "status": s.status,
             "should_publish": bool(should_publish),
         },
     }
+
+
+async def _latest_priority_event(db, session_id):
+    """Contract #1 event for the session's latest priority command (or None)."""
+    latest = (
+        (
+            await db.execute(
+                select(EmergencyCommand)
+                .where(
+                    EmergencyCommand.session_id == session_id,
+                    EmergencyCommand.command_type == "PRIORITY_REQUEST",
+                )
+                .order_by(desc(EmergencyCommand.created_at))
+                .limit(1)
+            )
+        )
+        .scalar_one_or_none()
+    )
+    return gps_service.driver_visible_event(latest)
+
+
+def _session_access(s, user) -> bool:
+    """Timeline/tracking/SSE read access: owner driver, ADMIN, owning
+    HOSPITAL (owner snapshot). Police handled separately by callers."""
+    role = str(user.role).lower()
+    if role == "admin" or s.driver_id == user.id:
+        return True
+    return (
+        role == "hospital"
+        and user.hospital_id is not None
+        and s.owner_hospital_id is not None
+        and s.owner_hospital_id == user.hospital_id
+    )
 
 
 @router.get("/current")
@@ -271,6 +324,7 @@ async def current(db=Depends(get_db), user=Depends(get_current_user)):
                 "hospital": latest.hospital,
                 "release_sent": not pending_release,
                 "release_pending": pending_release,
+                "command": await _latest_priority_event(db, latest.id),
             },
         }
     _was_active = s.status in ACTIVE_SESSION_STATUSES
@@ -305,6 +359,7 @@ async def current(db=Depends(get_db), user=Depends(get_current_user)):
             "hospital": s.hospital,
             "release_sent": release_sent,
             "release_pending": not release_sent,
+            "command": await _latest_priority_event(db, s.id),
         },
     }
 
@@ -345,17 +400,17 @@ async def stop(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_user
     }
 
 
-@router.post("/{sid}/cancel")
-async def cancel(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_user)):
-    """Cancel an active emergency (driver pressed cancel / false alarm)."""
+async def _terminate_session(sid, db, user, *, status: str, audit_action: str, title: str):
+    """Shared cancel/false-alarm tail: release commands, end session, audit,
+    publish releases, notify the driver (pref-gated via session_ended)."""
     s = await emg.get_session(db, sid, for_update=True)
     emg.ensure_owner(s, user)
     releases = await emg.release_session_commands(db, s.id)
-    s = await emg.stop_session(db, s, user, status="CANCELLED")
+    s = await emg.stop_session(db, s, user, status=status)
     db.add(
         AuditLog(
             actor=str(user.id),
-            action="emergency.cancel",
+            action=audit_action,
             entity="emergency_sessions",
             detail={"session_id": str(s.id)},
         )
@@ -365,7 +420,9 @@ async def cancel(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_us
     await db.commit()
     from app.integrations.notify import notify_user
 
-    await notify_user(db, s.driver_id, "Emergency cancelled", f"Session {s.id} cancelled.")
+    await notify_user(
+        db, s.driver_id, title, f"Session {s.id} {status.lower()}.", event_key="session_ended"
+    )
     return {
         "success": True,
         "data": {
@@ -376,9 +433,32 @@ async def cancel(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_us
     }
 
 
+@router.post("/{sid}/cancel")
+async def cancel(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_user)):
+    """Cancel an active emergency (driver pressed cancel / false alarm)."""
+    return await _terminate_session(
+        sid, db, user, status="CANCELLED", audit_action="emergency.cancel",
+        title="Emergency cancelled",
+    )
+
+
+@router.post("/{sid}/false-alarm")
+async def false_alarm(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_user)):
+    """False-alarm declaration — same terminal path as cancel (M22), kept as
+    its own route so clients/audit can distinguish the reason."""
+    return await _terminate_session(
+        sid, db, user, status="CANCELLED", audit_action="emergency.false_alarm",
+        title="Emergency cancelled",
+    )
+
+
 @router.post("/{sid}/heartbeat")
 async def heartbeat(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_user)):
-    """Check session connectivity without fabricating GPS freshness."""
+    """Check session connectivity without fabricating GPS freshness (M22).
+
+    Returns the server-side session state (status + last GPS time + server
+    time) so clients can tell a live-but-stationary session from a dead
+    one; deliberately does NOT touch last_gps_at."""
 
     s = await emg.get_session(db, sid, for_update=True)
     emg.ensure_owner(s, user)
@@ -386,8 +466,13 @@ async def heartbeat(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current
 
     if s.status not in _ACTIVE:
         raise Conflict(f"Session {s.status} not accepting heartbeat")
+    out = {
+        "status": s.status,
+        "server_time": datetime.now(UTC).isoformat(),
+        "last_gps_at": s.last_gps_at.isoformat() if s.last_gps_at else None,
+    }
     await db.commit()
-    return {"success": True, "data": {"status": s.status}}
+    return {"success": True, "data": out}
 
 
 class PatientIn(BaseModel):
@@ -429,21 +514,29 @@ async def patient(
 
 
 @router.get("/{sid}/timeline")
-async def timeline(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_user)):
-    """Event timeline for one session: commands + GPS count + audit entries.
+async def timeline(
+    sid: uuid.UUID,
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    db=Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Event timeline for one session: commands + audit entries (M14).
 
     Access: owning driver, ADMIN, and the HOSPITAL user whose hospital owns
     the session's ownership snapshot (NULL owner → ADMIN only). Police have no
     timeline access (their command views stay junction-scoped).
+
+    Pagination is explicit: `limit`/`offset` page over the merged,
+    time-ordered items and the response carries `total` — no silent
+    truncation. (The old code fetched only the newest 200 audit rows
+    GLOBALLY and kept this session's subset, silently dropping older
+    events; audits are now filtered by session_id in SQL.)
     """
 
     s = await emg.get_session(db, sid)
-    role = str(user.role).lower()
-    if role != "admin" and s.driver_id != user.id:
-        if role != "hospital" or user.hospital_id is None or s.owner_hospital_id is None:
-            raise Forbidden("Not your emergency session")
-        if s.owner_hospital_id != user.hospital_id:
-            raise Forbidden("Not your hospital's emergency session")
+    if not _session_access(s, user):
+        raise Forbidden("Not your emergency session")
     cmds = (
         (
             await db.execute(
@@ -455,13 +548,28 @@ async def timeline(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_
         .scalars()
         .all()
     )
+    # Filter audits to THIS session in SQL (dialect JSON path), not by
+    # scanning a global newest-200 window in Python.
+    dialect = ""
+    try:
+        _bind = db.get_bind()
+        dialect = getattr(getattr(_bind, "dialect", None), "name", "") or ""
+        if not dialect and getattr(_bind, "sync_engine", None) is not None:
+            dialect = _bind.sync_engine.dialect.name
+    except Exception:
+        dialect = ""
+    if dialect == "postgresql":
+        sess_filter = AuditLog.detail["session_id"].astext == str(s.id)
+    elif dialect == "sqlite":
+        sess_filter = func.json_extract(AuditLog.detail, "$.session_id") == str(s.id)
+    else:  # pragma: no cover - other dialects fall back to entity scan below
+        sess_filter = AuditLog.entity == "emergency_sessions"
     audits = (
         (
             await db.execute(
                 select(AuditLog)
-                .where(AuditLog.entity == "emergency_sessions")
-                .order_by(desc(AuditLog.id))
-                .limit(200)
+                .where(AuditLog.entity == "emergency_sessions", sess_filter)
+                .order_by(AuditLog.created_at)
             )
         )
         .scalars()
@@ -480,21 +588,262 @@ async def timeline(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_
         for c in cmds
     ]
     for a in audits:
-        try:
-            detail = a.detail or {}
-        except Exception:
-            detail = {}
-        if isinstance(detail, dict) and detail.get("session_id") == str(s.id):
-            items.append(
-                {
-                    "id": str(a.id),
-                    "kind": "audit",
-                    "type": a.action,
-                    "status": None,
-                    "at": a.created_at.isoformat() if a.created_at else None,
-                }
+        items.append(
+            {
+                "id": str(a.id),
+                "kind": "audit",
+                "type": a.action,
+                "status": None,
+                "at": a.created_at.isoformat() if a.created_at else None,
+            }
+        )
+    items.sort(key=lambda it: it["at"] or "")
+    total = len(items)
+    page = items[offset : offset + limit]
+    return {
+        "success": True,
+        "data": {
+            "session_id": str(s.id),
+            "items": page,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        },
+    }
+
+
+@router.get("/{sid}/tracking")
+async def tracking(
+    sid: uuid.UUID,
+    limit: int = Query(default=200, ge=1, le=1000),
+    db=Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Portal live-tracking trail + destination for one session (M26,
+    contract #6): recent GPS trail (oldest→newest), the destination
+    hospital (owner snapshot → ambulance hospital → free-text name match),
+    and a route polyline when the maps provider is configured.
+
+    Access mirrors timeline, plus POLICE assigned to a junction this
+    session has commanded. `route` is [] (with route_available=false)
+    whenever live routing is not configured — never a fabricated line.
+    """
+    from app.models.hospital import Hospital
+    from app.models.user import Ambulance as _Amb
+
+    s = await emg.get_session(db, sid)
+    if not _session_access(s, user):
+        allowed = False
+        if str(user.role).lower() == "police":
+            from app.core.dependencies import police_junction_ids
+
+            pids = await police_junction_ids(db, user)
+            if pids:
+                hit = (
+                    await db.execute(
+                        select(EmergencyCommand.id)
+                        .where(
+                            EmergencyCommand.session_id == s.id,
+                            EmergencyCommand.junction_id.in_(pids),
+                        )
+                        .limit(1)
+                    )
+                ).first()
+                allowed = hit is not None
+        if not allowed:
+            raise Forbidden("Not your emergency session")
+    pts = (
+        (
+            await db.execute(
+                select(GpsPoint)
+                .where(GpsPoint.session_id == s.id)
+                .order_by(desc(GpsPoint.recorded_at))
+                .limit(limit)
             )
-    return {"success": True, "data": {"session_id": str(s.id), "items": items}}
+        )
+        .scalars()
+        .all()
+    )
+    pts.reverse()
+    trail = [
+        {
+            "latitude": p.latitude,
+            "longitude": p.longitude,
+            "recorded_at": p.recorded_at.isoformat() if p.recorded_at else None,
+        }
+        for p in pts
+    ]
+    destination = None
+    hospital_row = None
+    amb = (
+        await db.execute(select(_Amb).where(_Amb.id == s.ambulance_id))
+    ).scalar_one_or_none()
+    dest_hospital_id = s.owner_hospital_id or (amb.hospital_id if amb else None)
+    if dest_hospital_id is not None:
+        hospital_row = (
+            await db.execute(select(Hospital).where(Hospital.id == dest_hospital_id))
+        ).scalar_one_or_none()
+    if hospital_row is None and s.hospital:
+        hospital_row = (
+            await db.execute(select(Hospital).where(Hospital.name == s.hospital))
+        ).scalar_one_or_none()
+    if hospital_row is not None and hospital_row.latitude is not None:
+        destination = {
+            "name": hospital_row.name,
+            "latitude": hospital_row.latitude,
+            "longitude": hospital_row.longitude,
+        }
+    elif s.hospital:
+        destination = {"name": s.hospital, "latitude": None, "longitude": None}
+    route: list = []
+    route_available = False
+    if destination and destination.get("latitude") is not None and trail:
+        route, route_available = await _tracking_route(trail[-1], destination)
+    return {
+        "success": True,
+        "data": {
+            "session_id": str(s.id),
+            "status": s.status,
+            "hospital": s.hospital,
+            "trail": trail,
+            "latest_gps": trail[-1] if trail else None,
+            "destination": destination,
+            "route": route,
+            "route_available": route_available,
+        },
+    }
+
+
+async def _tracking_route(origin: dict, destination: dict):
+    """Best-effort live route polyline via the maps provider (contract #6).
+
+    Returns ([], False) whenever maps are disabled/unconfigured or the
+    provider call fails — an honest empty route, never a straight-line fake
+    presented as a routed path.
+    """
+    from app.core.config import get_settings
+
+    s = get_settings()
+    if not s.OLA_MAPS_ENABLED:
+        return [], False
+    try:
+        from app.services.maps.provider import OlaProvider
+
+        key = s.OLA_MAPS_API_KEY.get_secret_value()  # type: ignore[attr-defined]
+        provider = OlaProvider(api_key=key)
+        result = await provider.get_directions(
+            (origin["latitude"], origin["longitude"]),
+            (float(destination["latitude"]), float(destination["longitude"])),
+            "tracking",
+        )
+    except Exception:
+        return [], False
+    # Provider normalizes to {"polyline": [...], ...}; points may be
+    # [lat, lon] pairs or {latitude/lat, longitude/lon} dicts.
+    points = result.get("polyline") if isinstance(result, dict) else None
+    if not isinstance(points, list):
+        return [], False
+    route = []
+    for p in points:
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            route.append({"latitude": p[0], "longitude": p[1], "recorded_at": None})
+        elif isinstance(p, dict):
+            lat_v = p.get("latitude", p.get("lat"))
+            lon_v = p.get("longitude", p.get("lon", p.get("lng")))
+            if lat_v is not None and lon_v is not None:
+                route.append({"latitude": lat_v, "longitude": lon_v, "recorded_at": None})
+    return route, bool(route)
+
+
+def _sse_frame(event: dict) -> str:
+    import json as _json
+
+    return f"data: {_json.dumps(event)}\n\n"
+
+
+async def _sse_events(
+    db_factory, sid, user_id, *, poll_seconds: float = 2.0, max_cycles: int | None = None
+):
+    """SSE generator (contract #7): emits {type,id,approach,timestamp} for
+    command/ack/override changes. Polls the DB on an interval (broker-free,
+    works on the SQLite harness too); clients treat polling as fallback."""
+    import asyncio as _asyncio
+
+    seen: dict[str, str] = {}
+    cycle = 0
+    while max_cycles is None or cycle < max_cycles:
+        cycle += 1
+        events: list[dict] = []
+        try:
+            async with db_factory() as db:
+                cmds = (
+                    (
+                        await db.execute(
+                            select(EmergencyCommand)
+                            .where(EmergencyCommand.session_id == sid)
+                            .order_by(EmergencyCommand.created_at)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            for c in cmds:
+                if c.command_type == "PRIORITY_REQUEST" and c.status == "ACKNOWLEDGED":
+                    key, typ, eid = f"ack:{c.id}", "ACK_CONFIRMED", f"ack:{c.id}"
+                elif c.status == "HELD":
+                    key, typ, eid = f"hold:{c.id}", "OVERRIDE_HOLD", f"override:{c.id}"
+                elif c.command_type == "PRIORITY_REQUEST" and c.status in ("PENDING", "SENT"):
+                    key, typ, eid = f"cmd:{c.id}", "PRIORITY_REQUEST", str(c.id)
+                else:
+                    continue
+                if seen.get(key) != typ:
+                    seen[key] = typ
+                    ts = c.ack_at or c.created_at
+                    events.append(
+                        {
+                            "type": typ,
+                            "id": eid,
+                            "approach": c.approach,
+                            "timestamp": ts.isoformat() if ts else None,
+                        }
+                    )
+        except Exception:
+            events = []
+        for ev in events:
+            yield _sse_frame(ev)
+        if max_cycles is not None and cycle >= max_cycles:
+            break
+        yield ": keep-alive\n\n"
+        await _asyncio.sleep(poll_seconds)
+
+
+@router.get("/{sid}/events")
+async def emergency_events(
+    sid: uuid.UUID,
+    request: Request,
+    db=Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Auth-scoped SSE stream of command/ack/override changes (M38,
+    contract #7). Access mirrors tracking/timeline."""
+    from fastapi.responses import StreamingResponse
+
+    s = await emg.get_session(db, sid)
+    if not _session_access(s, user):
+        raise Forbidden("Not your emergency session")
+    from app.db.session import get_session_factory
+
+    async def _gen():
+        async for frame in _sse_events(get_session_factory(), s.id, user.id):
+            if await request.is_disconnected():
+                break
+            yield frame
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/history")

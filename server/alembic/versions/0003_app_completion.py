@@ -87,12 +87,14 @@ def upgrade():
 
 
 def downgrade():
-    op.drop_index("ix_detections_junction_detected", table_name="detections")
-    op.drop_index("ix_gps_session_recorded", table_name="gps_points")
-    op.drop_index("ix_sessions_driver_status_started", table_name="emergency_sessions")
+    # M5: 0010's downgrade already dropped the three composite indexes
+    # (DROP INDEX IF EXISTS), so bare DROP INDEX here broke the round-trip.
+    op.execute("DROP INDEX IF EXISTS ix_detections_junction_detected")
+    op.execute("DROP INDEX IF EXISTS ix_gps_session_recorded")
+    op.execute("DROP INDEX IF EXISTS ix_sessions_driver_status_started")
     op.drop_column("emergency_sessions", "ended_reason")
     op.drop_column("emergency_sessions", "hospital")
-    op.drop_index("ix_push_expo_token", table_name="push_subscriptions")
+    op.execute("DROP INDEX IF EXISTS ix_push_expo_token")
     op.drop_column("push_subscriptions", "expo_push_token")
     op.drop_table("detections")
     op.drop_table("driver_profiles")

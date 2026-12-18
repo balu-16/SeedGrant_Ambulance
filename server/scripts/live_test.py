@@ -166,9 +166,11 @@ def main() -> int:
     check("pending commands", code == 200 and len(pending) > 0, f"{len(pending)} pending")
     if pending:
         cid = pending[0]["id"]
+        # Ack contract: {attempt} selects the attempt explicitly (M10/M16).
         code, _ = req(
             c, "POST", f"/api/v1/commands/{cid}/ack",
             headers={"X-Device-Api-Key": dev_key},
+            json={"attempt": pending[0].get("attempt", 1)},
         )
         check("ack command", code == 200, f"http {code}")
 
@@ -176,7 +178,9 @@ def main() -> int:
     code, body = req(c, "POST", f"/api/v1/emergencies/{sid}/stop", token=driver_tok)
     check("stop emergency", code == 200, f"http {code}")
     code, body = req(c, "GET", "/api/v1/emergencies/history", token=driver_tok)
-    ids = [s["id"] for s in body.get("data", [])] if code == 200 else []
+    _hdata = body.get("data", []) if code == 200 else []
+    _hrows = _hdata.get("items", []) if isinstance(_hdata, dict) else _hdata
+    ids = [s["id"] for s in _hrows]
     check("history shows session", sid in ids, f"{len(ids)} sessions")
 
     # 8b. Driver profile round-trip (driver_profiles table).
@@ -191,8 +195,13 @@ def main() -> int:
           == "Bhabha Hospital, Bandra", f"http {code}")
 
     # 8c. Detection ingest + list (detections table).
+    # M10: the driver token used to be sent here and 403s by design —
+    # /vision/detections accepts a junction DEVICE key (Pi path, needs an
+    # open command for the session) or an ADMIN bearer (controlled demo
+    # seeding). The session is already stopped at this point, so use the
+    # admin path; the device-key path is exercised via pending/ack above.
     code, body = req(
-        c, "POST", "/api/v1/vision/detections", token=driver_tok,
+        c, "POST", "/api/v1/vision/detections", token=admin_tok,
         json=[{
             "session_id": sid,
             "junction_id": jid,
@@ -204,12 +213,14 @@ def main() -> int:
     )
     check("ingest detection", code == 200 and body.get("data", {}).get("stored") == 1,
           f"http {code}")
-    # detections listing is ADMIN-only (cross-junction rows)
+    # detections listing is ADMIN-only (cross-junction rows); response is
+    # paged: data = {items, limit, offset, total} (handle bare list too).
     code, body = req(
         c, "GET", "/api/v1/vision/detections", token=admin_tok,
         params={"junction_id": jid, "limit": 5},
     )
-    rows = body.get("data", []) if code == 200 else []
+    _data = body.get("data", []) if code == 200 else []
+    rows = _data.get("items", []) if isinstance(_data, dict) else _data
     check("list detections", code == 200 and any(
         r["class_name"] == "Sedan" for r in rows), f"{len(rows)} rows")
 

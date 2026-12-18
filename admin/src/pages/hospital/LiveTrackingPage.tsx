@@ -207,8 +207,13 @@ export function HospitalLiveTrackingPage() {
             ariaLabel="Live positions of your ambulances"
             dots={dots}
             center={
-              firstDot ? [firstDot.latitude, firstDot.longitude] : DEFAULT_CENTER
+              selected?.latest_gps
+                ? [selected.latest_gps.latitude, selected.latest_gps.longitude]
+                : firstDot
+                  ? [firstDot.latitude, firstDot.longitude]
+                  : DEFAULT_CENTER
             }
+            recenterKey={selectedId ?? firstDot?.id ?? "default"}
             height={520}
           />
         </div>

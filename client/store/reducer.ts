@@ -44,7 +44,7 @@ function stop(
 ): AppState {
   if (!state.active) return state;
   const s = state.active;
-  const release = s.priority === "requested" || s.priority === "granted";
+  const release = s.priority === "requested" || s.priority === "acknowledged";
   const junctionName = s.location.junction.name;
   const completed: EmergencySession = {
     ...s,
@@ -138,13 +138,19 @@ export function reducer(state: AppState, action: Action): AppState {
           };
     case "sessionEvent": {
       if (!state.active) return state;
+      // Dedupe by event id (contract #1): GPS polling and SSE can both
+      // surface the same synthetic ack/override event.
+      if (state.active.events.some((e) => e.id === action.event.id))
+        return state;
       // Backend command truth also drives the priority state: the card and
       // the stop-release logic read it, and nothing else may invent it.
+      // "acknowledged" = junction device received the request — never a
+      // claim the physical signal changed.
       const priority =
         action.event.kind === "requested"
           ? "requested"
-          : action.event.kind === "granted"
-            ? "granted"
+          : action.event.kind === "acknowledged"
+            ? "acknowledged"
             : action.event.kind === "released"
               ? "released"
               : state.active.priority;

@@ -1166,6 +1166,88 @@ async def live(db=Depends(get_db), user=Depends(require_any("ADMIN", "HOSPITAL",
     }
 
 
+@router.get("/counts")
+async def counts(db=Depends(get_db), user=Depends(require_any("ADMIN", "HOSPITAL", "POLICE"))):
+    """Scoped headline counts computed in SQL (M14).
+
+    Dashboard cards must read from here, NOT from len(GET /admin/live
+    items): the live list is capped (LIVE_CAP) for payload size, while
+    these counts are uncapped authorized totals:
+    - active_emergencies / active_by_status: active-family sessions in scope
+    - emergencies_total: all sessions in scope (all statuses)
+    - devices {online,total}: hospital-scoped users get zeros (devices are
+      not hospital-owned resources, matching /analytics/overview)
+    - junctions: total in scope (police: assigned only)
+    """
+    role = str(user.role).lower()
+    pids = await police_junction_ids(db, user) if role == "police" else []
+
+    def _scope(q, session_model=True):
+        if role == "hospital":
+            scope = hospital_scope(user)
+            if scope is None:
+                return q.where(false())
+            return q.where(*_owner_scope_conditions(scope))
+        if role == "police":
+            return q.where(
+                EmergencySession.id.in_(
+                    select(EmergencyCommand.session_id).where(
+                        EmergencyCommand.junction_id.in_(pids),
+                        EmergencyCommand.status.in_(OPEN_COMMAND_STATUSES),
+                    )
+                )
+            )
+        return q
+
+    active_q = _scope(
+        select(func.count())
+        .select_from(EmergencySession)
+        .where(EmergencySession.status.in_(ACTIVE_SESSION_STATUSES))
+    )
+    total_q = _scope(select(func.count()).select_from(EmergencySession))
+    status_q = _scope(
+        select(EmergencySession.status, func.count())
+        .where(EmergencySession.status.in_(ACTIVE_SESSION_STATUSES))
+        .group_by(EmergencySession.status)
+    )
+    active_total = (await db.execute(active_q)).scalar_one()
+    emergencies_total = (await db.execute(total_q)).scalar_one()
+    active_by_status = {str(st): n for st, n in (await db.execute(status_q)).all()}
+
+    if role == "hospital":
+        devices = {"online": 0, "total": 0}
+        junctions_total = 0
+    else:
+        dcond = [Device.junction_id.in_(pids)] if role == "police" else []
+        devices_total = (
+            await db.execute(select(func.count()).select_from(Device).where(*dcond))
+        ).scalar_one()
+        devices_online = (
+            await db.execute(
+                select(func.count())
+                .select_from(Device)
+                .where(Device.is_online.is_(True), *dcond)
+            )
+        ).scalar_one()
+        devices = {"online": devices_online, "total": devices_total}
+        jq = select(func.count()).select_from(Junction)
+        if role == "police":
+            jq = jq.where(Junction.id.in_(pids))
+        junctions_total = (await db.execute(jq)).scalar_one()
+
+    return {
+        "success": True,
+        "data": {
+            "active_emergencies": active_total,
+            "active_by_status": active_by_status,
+            "emergencies_total": emergencies_total,
+            "devices": devices,
+            "junctions_total": junctions_total,
+            "observed_at": datetime.now(UTC).isoformat(),
+        },
+    }
+
+
 @router.get("/alerts")
 async def alerts(
     limit: int = 50,

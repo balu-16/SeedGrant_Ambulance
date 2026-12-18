@@ -7,12 +7,15 @@
  * window). Polls the operational endpoints every 10s.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import {
   fetchAlerts,
   fetchLive,
+  fetchLiveCounts,
   listAmbulances,
   listDevices,
+  startEmergencyFromPortal,
 } from "@/services/portal";
 import { statusTone } from "@/components/helpers";
 import {
@@ -54,12 +57,21 @@ export function DashboardPage() {
     queryFn: () => fetchAlerts(5),
     refetchInterval: LIVE_REFRESH,
   });
+  // M14: headline counts from the server counts endpoint (uncapped), NOT
+  // derived from the capped-100 live list. On failure the pending number
+  // falls back to the shown sessions and is labelled as such below.
+  const counts = useQuery({
+    queryKey: ["admin", "counts"],
+    queryFn: fetchLiveCounts,
+    refetchInterval: LIVE_REFRESH,
+    retry: false,
+  });
 
   const sessions = live.data?.items ?? [];
   const online = devices.data?.filter((d) => d.online).length ?? null;
-  // Current pending commands from the live snapshot (PENDING/SENT commands
-  // across active sessions) — contract §9, not the analytics window.
-  const pending = live.data
+  // Pending commands: server counts first; the live-list computation is a
+  // clearly-labelled fallback for when the counts endpoint is unavailable.
+  const pendingFromList = live.data
     ? sessions.reduce(
         (n, s) =>
           n +
@@ -70,7 +82,12 @@ export function DashboardPage() {
         0,
       )
     : null;
-  const activeTotal = live.data ? live.data.total ?? sessions.length : null;
+  const pending = counts.data?.pending_commands ?? pendingFromList;
+  const pendingIsFallback =
+    counts.data?.pending_commands === undefined && pendingFromList !== null;
+  const activeTotal =
+    counts.data?.active_emergencies ??
+    (live.data ? live.data.total ?? sessions.length : null);
   const stale =
     live.data !== undefined &&
     isStale(live.dataUpdatedAt, thresholds.portalStaleSeconds);
@@ -116,11 +133,19 @@ export function DashboardPage() {
         />
         <StatCard
           label="Pending Commands"
-          value={pending !== null ? String(pending) : "—"}
+          value={pending !== null && pending !== undefined ? String(pending) : "—"}
           tone="purple"
           icon="terminal"
         />
       </div>
+      {pendingIsFallback && (
+        <Txt muted>
+          Pending count is from the {sessions.length} shown sessions only —
+          the server counts endpoint is unavailable, so this may undercount.
+        </Txt>
+      )}
+
+      <PortalStartEmergency fleet={fleet.data} />
 
       <SectionTitle
         action={
@@ -225,5 +250,97 @@ export function DashboardPage() {
         </Card>
       )}
     </div>
+  );
+}
+
+/**
+ * Portal start/simulate entry (M28): ADMIN starts a session on behalf of an
+ * ambulance's assigned driver (the only portal role the server allows).
+ * Ambulances without an assigned driver are not offered — the server would
+ * reject them. GPS positions still come from the driver app / simulator.
+ */
+function PortalStartEmergency({
+  fleet,
+}: {
+  fleet:
+    | { id: string; vehicle_no: string; driver_id: string | null; on_duty: boolean }[]
+    | undefined;
+}) {
+  const queryClient = useQueryClient();
+  const [ambulanceId, setAmbulanceId] = useState("");
+  const [started, setStarted] = useState<string | null>(null);
+  const eligible = (fleet ?? []).filter((a) => a.driver_id);
+
+  const mutation = useMutation({
+    mutationFn: (id: string) => startEmergencyFromPortal(id),
+    onSuccess: (r) => {
+      setStarted(
+        `Emergency started for the selected ambulance (session ${r.session_id.slice(0, 8)}…). The assigned driver has been notified; live positions appear once the driver app or simulator reports GPS.`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["admin", "live"] });
+    },
+  });
+
+  return (
+    <>
+      <SectionTitle>Start Emergency (Portal)</SectionTitle>
+      <Card style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <Txt muted style={{ fontSize: 12 }}>
+          Start a session on behalf of an ambulance&apos;s assigned driver —
+          for demos when no driver device is at hand. The driver is notified
+          and must still feed GPS for live tracking.
+        </Txt>
+        {eligible.length === 0 ? (
+          <Txt muted>
+            No ambulance with an assigned driver is available to start from
+            the portal right now.
+          </Txt>
+        ) : (
+          <>
+            <label>
+              <Txt muted style={{ fontSize: 12 }}>Ambulance</Txt>
+              <select
+                aria-label="Ambulance"
+                value={ambulanceId}
+                onChange={(e) => {
+                  setAmbulanceId(e.target.value);
+                  setStarted(null);
+                }}
+                style={{ width: "100%" }}
+              >
+                <option value="">Select an ambulance…</option>
+                {eligible.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.vehicle_no}
+                    {a.on_duty ? "" : " (off duty)"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {mutation.error ? (
+              <Txt style={{ color: "var(--red)" }}>
+                {mutation.error instanceof Error
+                  ? mutation.error.message
+                  : "Could not start the emergency."}
+              </Txt>
+            ) : null}
+            {started ? (
+              <Txt style={{ color: "var(--green)" }}>{started}</Txt>
+            ) : null}
+            <div>
+              <button
+                type="button"
+                disabled={
+                  !ambulanceId || mutation.isPending
+                }
+                onClick={() => ambulanceId && mutation.mutate(ambulanceId)}
+              >
+                {mutation.isPending ? "Starting…" : "Start Emergency"}
+              </button>
+            </div>
+          </>
+        )}
+      </Card>
+    </>
   );
 }

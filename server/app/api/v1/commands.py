@@ -48,7 +48,7 @@ async def pending(junction_id: uuid.UUID, db=Depends(get_db), dev=Depends(device
             await db.execute(
                 select(EmergencyCommand).where(
                     EmergencyCommand.junction_id == jid,
-                    EmergencyCommand.status == "PENDING",
+                    EmergencyCommand.status.in_(("PENDING", "SENT")),
                     EmergencyCommand.expires_at >= now,
                 )
             )
@@ -56,10 +56,16 @@ async def pending(junction_id: uuid.UUID, db=Depends(get_db), dev=Depends(device
         .scalars()
         .all()
     )
-    # mark SENT + record the poll delivery for the current attempt (idempotent:
-    # re-polling the same attempt must not mint a second delivery row)
+    # M16 / contract #2: polling returns a command UNTIL ACKED. The old code
+    # flipped PENDING -> SENT here and filtered on PENDING only, so a poll
+    # whose ack was lost (device acted/crashed before acking) made the
+    # command invisible forever. Now: record the poll delivery (idempotent
+    # per attempt) but leave the status untouched — SENT is still accepted
+    # by the ack endpoint as a legacy state, and PENDING/SENT both read
+    # back on every poll until acked or expired. The device acks after
+    # acting (ack body {attempt}); duplicate delivery is deduped Pi-side
+    # by correlation_id/attempt + junction_seq.
     for r in rows:
-        r.status = "SENT"
         await command_service.record_delivery(db, r, via="poll")
     await db.commit()
     return {

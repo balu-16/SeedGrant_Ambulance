@@ -12,7 +12,7 @@ import { currentNavItem, type PortalRole } from "@/app/nav";
 import { Card, Empty, PageHeader, SectionTitle, StatCard, Txt } from "@/components/ui";
 import { fetchAnalytics, listJunctions } from "@/services/portal";
 import { Loading, InlineError, SelectField } from "@/pages/shared/bits";
-import { statusBadgeTone, toneColor } from "@/pages/shared/format";
+import { statusBadgeTone, toneColor, peakHourRows } from "@/pages/shared/format";
 
 const DAY_OPTIONS = [
   { value: "1", label: "Last 24 hours" },
@@ -227,6 +227,15 @@ export function PoliceAnalyticsPage() {
           ) : (
             <BarList entries={junctionBars} />
           )}
+
+          <SectionTitle>Peak Hours</SectionTitle>
+          <BarList
+            entries={peakHourRows(overview.hourly_histogram).map((r) => ({
+              label: r.label,
+              value: r.value,
+              color: "var(--blue)",
+            }))}
+          />
         </>
       )}
     </div>

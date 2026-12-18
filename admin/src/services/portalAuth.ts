@@ -91,7 +91,13 @@ async function callPortalAuth<T>(
       res = await fetch(`${API_BASE}${path}`, {
         method: "POST",
         headers,
-        credentials: "same-origin",
+        // "include", not "same-origin": in production the portal (Vercel) and
+        // API (Render) are different sites, and same-origin credentials would
+        // never send the portal_rt refresh cookie cross-site. The backend
+        // sets SameSite=None+Secure cookies in prod and gates refresh with
+        // the Origin allowlist + CSRF header. Same-origin dev proxy also
+        // works with "include".
+        credentials: "include",
         ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
         signal: ctrl.signal,
       });

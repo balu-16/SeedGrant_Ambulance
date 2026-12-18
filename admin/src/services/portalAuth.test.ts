@@ -94,7 +94,7 @@ describe("portalAuth", () => {
     expect((init.headers as Record<string, string>)["X-CSRF-Token"]).toBe(
       "csrf-123",
     );
-    expect(init.credentials).toBe("same-origin");
+    expect(init.credentials).toBe("include");
   });
 
   it("portalRefresh throws UNAUTHORIZED on invalid session and NETWORK_ERROR when unreachable", async () => {

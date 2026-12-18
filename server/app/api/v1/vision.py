@@ -147,6 +147,11 @@ async def ingest_detections(
         raise AppError(
             "detection batch rejected", code="BAD_REQUEST", status_code=409
         ) from None
+    # M34 honesty: skipped is computed, not a hardcoded 0. Today every
+    # accepted row is stored and invalid references raise above, so this is
+    # len(body)-len(rows); if skip-semantics are ever introduced the count
+    # stays truthful by construction.
+    skipped = len(body) - len(rows)
     return {"success": True, "data": {"stored": len(rows), "skipped": skipped}}
 
 

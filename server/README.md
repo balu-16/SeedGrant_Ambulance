@@ -88,8 +88,10 @@ seed only. Refresh tokens rotate on every refresh; a rotated token is rejected.
 Portal roles (ADMIN/HOSPITAL/POLICE) sign in through `POST /portal-auth/login`
 — driver accounts are rejected there. The server keeps a `portal_sessions`
 row per login (SHA-256 hashed opaque refresh token + CSRF token hash), the
-browser holds only an HttpOnly `portal_rt` cookie (SameSite=Lax, `Secure`
-outside loopback dev) plus a readable `portal_csrf` cookie, and refresh/logout
+browser holds only an HttpOnly `portal_rt` cookie (production:
+`SameSite=None; Secure` — the Vercel portal and this API are different
+sites, so Lax would withhold the cookie from the cross-site refresh POST;
+loopback dev keeps `SameSite=Lax` without `Secure`) plus a readable `portal_csrf` cookie, and refresh/logout
 must send `X-CSRF-Token` and a same-origin `Origin` (validated against
 `CORS_ORIGINS`). Access tokens are short-lived JWTs (~15 min,
 `PORTAL_ACCESS_TOKEN_MINUTES`) carrying a `sid` claim checked against session
@@ -217,6 +219,7 @@ but not needed for this key-only relay.
 The portal deploys standalone on Vercel (see `../admin/README.md`) and calls
 this API cross-origin via `VITE_API_URL`, so keep `CORS_ORIGINS` in sync with
 the Vercel URL (the allowlist also gates the portal-refresh Origin check).
-`../admin/vercel.json` rewrites `/api/*` here so portal cookies stay
-same-origin in production. The Render image contains only the backend; the
+`../admin/vercel.json` carries a same-origin `/api/*` rewrite fallback, but
+the canonical production path is the cross-origin `VITE_API_URL` call above
+with the `SameSite=None; Secure` portal cookies. The Render image contains only the backend; the
 portal is not served from FastAPI.

@@ -62,6 +62,19 @@ async def get_current_user(
             raise Unauthorized("Portal session revoked — please log in again")
         if ps.expires_at is not None and ps.expires_at <= _dt.now(UTC):
             raise Unauthorized("Portal session expired — please log in again")
+    elif "ver" in payload:
+        # No-sid access tokens issued by /auth/login carry the refresh_version
+        # at issue time (`ver`). Logout, password change/reset and refresh
+        # rotation bump refresh_version, killing outstanding access tokens
+        # immediately instead of letting them live out their TTL (M7).
+        try:
+            ver = int(payload["ver"])
+        except (TypeError, ValueError):
+            raise Unauthorized("Invalid token version") from None
+        if ver != (user.refresh_version or 0):
+            raise Unauthorized("Token revoked — please log in again")
+    # Tokens with neither sid nor ver (legacy/unit-minted) keep working; all
+    # server-issued login/refresh access tokens now carry `ver`.
     return user
 
 

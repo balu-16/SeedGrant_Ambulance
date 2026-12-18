@@ -177,7 +177,7 @@ def test_client_poll_dedupes_per_attempt(monkeypatch):
     payloads = [
         [{"id": "cmd-1", "attempt": 1, "correlation_id": "aaa", "expires_at": ""}],
         [{"id": "cmd-1", "attempt": 2, "correlation_id": "aab", "expires_at": ""}],
-        # exact duplicate of attempt 2 → dropped
+        # repeat of attempt 2 while still unacked → delivered again (M16)
         [{"id": "cmd-1", "attempt": 2, "correlation_id": "aab", "expires_at": ""}],
     ]
 
@@ -207,8 +207,14 @@ def test_client_poll_dedupes_per_attempt(monkeypatch):
     assert len(first) == 1 and first[0].attempt == 1
     second = c.poll_pending()
     assert len(second) == 1 and second[0].attempt == 2  # new attempt delivered
+    # Contract #2 (M16): the server returns a command until it is acked, so
+    # an UNACKED attempt is delivered again (re-ack path) — the old
+    # seen-on-delivery dedupe made a lost ack invisible forever.
     third = c.poll_pending()
-    assert third == []  # duplicate of attempt 2 suppressed
+    assert len(third) == 1 and third[0].attempt == 2  # unacked repeat delivered
+    assert c.ack(second[0]) is True
+    fourth = c.poll_pending()
+    assert fourth == []  # acked attempt now deduped
 
 
 def test_client_ack_sends_attempt_body(monkeypatch):

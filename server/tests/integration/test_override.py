@@ -22,6 +22,20 @@ from .conftest import (
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.fixture(autouse=True)
+def _manual_controls_demo_mode(monkeypatch):
+    """M21: manual overrides are gated to DEMO_MODE (mirrors /portal/status
+    manual_controls). These override tests run with demo mode on; the
+    gated-off behavior is covered in test_portal_auth."""
+    monkeypatch.setenv("DEMO_MODE", "1")
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    yield
+    monkeypatch.delenv("DEMO_MODE", raising=False)
+    get_settings.cache_clear()
+
+
 async def _officer_for(client, admin, db_factory, email: str, junction_ids: list[str]) -> dict:
     u = await make_portal_user(client, admin, email, "police", junction_ids=junction_ids)
     return {"id": u["id"], "headers": await login_headers(client, email)}

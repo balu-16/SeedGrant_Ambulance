@@ -12,6 +12,7 @@ import { Card, Empty, PageHeader, SectionTitle, Txt } from "@/components/ui";
 import { listHospitals } from "@/services/portal";
 import { Loading, InlineError } from "@/pages/shared/bits";
 import { PasswordCard } from "@/pages/shared/PasswordCard";
+import { NotificationPrefsCard } from "@/pages/shared/NotificationPrefsCard";
 
 export function HospitalSettingsPage() {
   const { user } = useAuth();
@@ -83,6 +84,9 @@ export function HospitalSettingsPage() {
 
       <SectionTitle>Password</SectionTitle>
       <PasswordCard />
+
+      <SectionTitle>Notifications</SectionTitle>
+      <NotificationPrefsCard />
     </div>
   );
 }

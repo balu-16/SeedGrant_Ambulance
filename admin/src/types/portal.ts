@@ -262,6 +262,8 @@ export interface TimelineEvent {
   junction_id?: string;
   approach?: string;
   at: string | null;
+  /** Audit detail when the server includes it (e.g. patient handoff). */
+  detail?: Record<string, unknown> | null;
 }
 
 export interface TimelineResponse {

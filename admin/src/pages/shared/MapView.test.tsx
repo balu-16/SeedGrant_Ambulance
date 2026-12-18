@@ -42,6 +42,7 @@ vi.mock("react-leaflet", () => ({
   Popup: ({ children }: { children?: ReactNode }) => (
     <span className="leaflet-popup-content">{children}</span>
   ),
+  Polyline: () => <span className="leaflet-polyline" />,
   useMap: () => mocks.fakeLeafletMap,
 }));
 
@@ -114,13 +115,57 @@ describe("MapView", () => {
     expect(mocks.layer.addTo).toHaveBeenCalledTimes(1);
   });
 
-  it("re-centers the map when the center prop changes", () => {
+  it("does not re-center on poll-driven center changes, only on recenterKey changes (M36)", () => {
     const { rerender } = render(
-      <MapView ariaLabel="t" dots={[]} center={[12.0, 77.0]} height={200} />,
+      <MapView
+        ariaLabel="t"
+        dots={[]}
+        center={[12.0, 77.0]}
+        recenterKey="s1"
+        height={200}
+      />,
     );
     expect(mocks.fakeLeafletMap.setView).toHaveBeenCalledWith([12.0, 77.0]);
     mocks.fakeLeafletMap.setView.mockClear();
-    rerender(<MapView ariaLabel="t" dots={[]} center={[13.5, 78.5]} height={200} />);
+    // Same selection, fresher GPS: camera must NOT jump.
+    rerender(
+      <MapView
+        ariaLabel="t"
+        dots={[]}
+        center={[13.5, 78.5]}
+        recenterKey="s1"
+        height={200}
+      />,
+    );
+    expect(mocks.fakeLeafletMap.setView).not.toHaveBeenCalled();
+    // Selection changed: camera follows to the new target.
+    rerender(
+      <MapView
+        ariaLabel="t"
+        dots={[]}
+        center={[13.5, 78.5]}
+        recenterKey="s2"
+        height={200}
+      />,
+    );
     expect(mocks.fakeLeafletMap.setView).toHaveBeenCalledWith([13.5, 78.5]);
+  });
+
+  it("renders trail polyline and destination marker (M26)", () => {
+    render(
+      <MapView
+        ariaLabel="t"
+        dots={[]}
+        center={[12.0, 77.0]}
+        height={200}
+        trail={[
+          [12.0, 77.0],
+          [12.5, 77.5],
+        ]}
+        destination={{ latitude: 13.0, longitude: 78.0, label: "City Hospital" }}
+      />,
+    );
+    expect(document.querySelector(".leaflet-polyline")).not.toBeNull();
+    expect(screen.getByText("City Hospital")).toBeVisible();
   });
 });

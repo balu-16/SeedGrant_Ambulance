@@ -92,6 +92,29 @@ async def _ingest_mqtt_message(topic: str, payload: dict) -> None:
             if dev is None:
                 log.warning("mqtt_unknown_device", topic=topic)
                 return
+            # M20 / contract #3: one shared broker credential must not let a
+            # device spoof another. The topic already selects the registered
+            # device for that junction; any identity the payload asserts
+            # (device_id / junction_id) must agree with the topic binding,
+            # or the message is rejected wholesale (never partially stored).
+            _asserted_device = payload.get("device_id")
+            if _asserted_device is not None and str(_asserted_device) != str(dev.id):
+                log.warning(
+                    "mqtt_device_binding_mismatch",
+                    topic=topic,
+                    asserted_device=str(_asserted_device)[:36],
+                    bound_device=str(dev.id),
+                )
+                return
+            _asserted_junction = payload.get("junction_id")
+            if _asserted_junction is not None and str(_asserted_junction) != str(jid):
+                log.warning(
+                    "mqtt_junction_binding_mismatch",
+                    topic=topic,
+                    asserted_junction=str(_asserted_junction)[:36],
+                    topic_junction=str(jid),
+                )
+                return
             now = datetime.now(UTC)
             if kind == "telemetry":
                 db.add(Telemetry(junction_id=jid, device_id=dev.id, payload=payload))
@@ -186,7 +209,16 @@ def create_app() -> FastAPI:
         setup_logging()
     except Exception:
         pass
-    app = FastAPI(title="Edge-AI Traffic Management", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(
+        title="Edge-AI Traffic Management",
+        version="1.0.0",
+        lifespan=lifespan,
+        # M33: interactive docs/OpenAPI are useful in dev and an unauthenticated
+        # attack-surface map in prod — disable them when ENVIRONMENT=prod.
+        docs_url=None if s.is_prod else "/docs",
+        redoc_url=None if s.is_prod else "/redoc",
+        openapi_url=None if s.is_prod else "/openapi.json",
+    )
     # Starlette: last-added middleware is OUTERMOST. RateLimit must be inner to
     # RequestId so its 429 short-circuit can read request.state.request_id.
     app.add_middleware(RateLimitMiddleware)
@@ -211,8 +243,26 @@ def create_app() -> FastAPI:
             "X-CSRF-Token",
         ],
     )
-    # Reject Host-header attacks; allow localhost + Render/vercel frontends.
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["*"])
+    # Reject Host-header attacks (M33: was "*"). Allowed: CORS origin hosts,
+    # loopback + the ASGI testserver host, the backend's own configured
+    # ALLOWED_HOSTS patterns (e.g. "*.onrender.com" via render.yaml), and —
+    # in dev only — anything (local tooling uses arbitrary Host headers).
+    from urllib.parse import urlparse as _urlparse
+
+    _hosts = {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "testserver",
+    }
+    for _o in _origins:
+        _h = _urlparse(_o).hostname
+        if _h:
+            _hosts.add(_h)
+    _hosts.update(h.strip() for h in s.ALLOWED_HOSTS.split(",") if h.strip())
+    if not s.is_prod:
+        _hosts.add("*")
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=sorted(_hosts))
 
     @app.middleware("http")
     async def _security_headers(request, call_next):
@@ -220,6 +270,9 @@ def create_app() -> FastAPI:
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+        if s.is_prod:
+            resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return resp
     app.add_exception_handler(AppError, app_error_handler)  # type: ignore
     app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore

@@ -9,7 +9,7 @@
  * successful rows and the error renders as a banner above them.
  */
 
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import {
   exportEmergenciesCsv,
@@ -18,6 +18,7 @@ import {
   listAmbulances,
   listHospitals,
   listJunctions,
+  reviewHospitalOwnership,
   type EmergencyFilters,
 } from "@/services/portal";
 import type { EmergencyRow, TimelineEvent } from "@/types/portal";
@@ -39,6 +40,7 @@ import {
   fmtDuration,
   timelineTone,
 } from "@/pages/admin/shared";
+import { timelineEventLabel } from "@/pages/shared/format";
 import {
   ErrorCard,
   KVList,
@@ -379,6 +381,10 @@ function EmergencyDetail({ row }: { row: EmergencyRow }) {
         />
       </Card>
 
+      {row.owner_hospital_id === null && (
+        <OwnershipReview row={row} />
+      )}
+
       <SectionTitle>Timeline</SectionTitle>
       {timeline.isError ? (
         <ErrorCard
@@ -393,10 +399,7 @@ function EmergencyDetail({ row }: { row: EmergencyRow }) {
       ) : (
         <Timeline
           items={events.map((e) => ({
-            title:
-              e.kind === "command"
-                ? `${e.type}${e.approach ? ` · ${e.approach}` : ""}`
-                : e.type,
+            title: timelineEventLabel(e),
             meta:
               e.kind === "command"
                 ? `${e.status ?? "—"} · ${fmtDateTime(e.at)}`
@@ -409,6 +412,87 @@ function EmergencyDetail({ row }: { row: EmergencyRow }) {
         A command acknowledgement means the junction device received the request
         — it is not a confirmation that the signal changed.
       </Txt>
+    </>
+  );
+}
+
+/**
+ * Hospital-ownership review (M11): only for NULL-owner sessions whose
+ * ownership snapshot was never established. PATCHes the server endpoint;
+ * failures (e.g. ownership already set) surface with the server message.
+ */
+function OwnershipReview({ row }: { row: EmergencyRow }) {
+  const queryClient = useQueryClient();
+  const hospitals = useQuery({
+    queryKey: ["admin", "hospitals"],
+    queryFn: listHospitals,
+  });
+  const [hospitalId, setHospitalId] = useState("");
+  const [reason, setReason] = useState("");
+  const [done, setDone] = useState<string | null>(null);
+
+  const mutation = useMutation({
+    mutationFn: () =>
+      reviewHospitalOwnership(row.id, hospitalId, reason.trim()),
+    onSuccess: (r) => {
+      setDone(
+        `Ownership set to ${r.owner_hospital_name}. This cannot be changed again.`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ["admin", "emergencies"] });
+    },
+  });
+
+  return (
+    <>
+      <SectionTitle>Hospital Ownership Review</SectionTitle>
+      <Card style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <Txt muted style={{ fontSize: 12 }}>
+          This session has no hospital owner. Assigning one is permanent —
+          the hospital will then be able to see this emergency.
+        </Txt>
+        <label>
+          <Txt muted style={{ fontSize: 12 }}>Hospital</Txt>
+          <select
+            aria-label="Hospital"
+            value={hospitalId}
+            onChange={(e) => setHospitalId(e.target.value)}
+            style={{ width: "100%" }}
+          >
+            <option value="">Select a hospital…</option>
+            {(hospitals.data ?? []).map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <Txt muted style={{ fontSize: 12 }}>Reason (required)</Txt>
+          <input
+            aria-label="Reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Why is this hospital being assigned?"
+            style={{ width: "100%" }}
+          />
+        </label>
+        {mutation.error ? (
+          <Txt style={{ color: "var(--red)" }}>
+            {mutation.error instanceof Error
+              ? mutation.error.message
+              : "Could not set ownership."}
+          </Txt>
+        ) : null}
+        {done ? <Txt style={{ color: "var(--green)" }}>{done}</Txt> : null}
+        <div>
+          <MiniButton
+            title={mutation.isPending ? "Assigning…" : "Assign Hospital"}
+            tone="primary"
+            disabled={!hospitalId || reason.trim().length < 5 || mutation.isPending}
+            onClick={() => mutation.mutate()}
+          />
+        </div>
+      </Card>
     </>
   );
 }

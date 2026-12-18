@@ -9,10 +9,15 @@ const eventInfo: Record<
 > = {
   started: { label: "Emergency Started", icon: "play", color: c.red },
   requested: { label: "Priority Requested", icon: "broadcast", color: c.green },
-  granted: {
-    label: "Green Priority Granted",
+  acknowledged: {
+    label: "Acknowledged by junction",
     icon: "traffic-light",
     color: c.green,
+  },
+  override_hold: {
+    label: "Held by officer",
+    icon: "shield-check-outline",
+    color: c.blue,
   },
   released: {
     label: "Priority Released",

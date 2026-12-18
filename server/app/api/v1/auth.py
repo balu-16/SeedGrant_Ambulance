@@ -61,10 +61,15 @@ async def login(body: LoginIn, db=Depends(get_db)):
         raise Unauthorized("Invalid credentials")
     u.last_login_at = func.now()
     await db.commit()
+    # Access token carries `ver` = current refresh_version so logout /
+    # password change revoke it immediately (M7). Portal roles MAY still
+    # log in here (admin tooling/simulator rely on it), but the token is
+    # now revocation-bound exactly like a driver token; dashboard sessions
+    # should prefer /portal-auth/login (sid-bound + cookie refresh).
     return {
         "success": True,
         "data": {
-            "access_token": create_access_token(str(u.id)),
+            "access_token": create_access_token(str(u.id), u.refresh_version),
             "refresh_token": create_refresh_token(str(u.id), u.refresh_version),
             "user": {"id": str(u.id), "email": u.email, "role": u.role},
         },
@@ -102,7 +107,7 @@ async def refresh(body: RefreshIn, db=Depends(get_db)):
     return {
         "success": True,
         "data": {
-            "access_token": create_access_token(str(u.id)),
+            "access_token": create_access_token(str(u.id), u.refresh_version),
             "refresh_token": create_refresh_token(str(u.id), u.refresh_version),
         },
     }
@@ -119,7 +124,14 @@ async def logout(db=Depends(get_db), user=Depends(get_current_user)):
 async def change_password(
     body: ChangePasswordIn, db=Depends(get_db), user=Depends(get_current_user)
 ):
-    """Self-service password change: revokes all refresh tokens on success."""
+    """Self-service password change.
+
+    Revokes EVERYTHING on success: all refresh tokens (version bump kills
+    outstanding access tokens carrying `ver`) and every portal cookie
+    session — including the caller's own current session. The response says
+    so plainly; clients must send the user back through login everywhere
+    (M7: the old {"changed": true} let UIs claim only other sessions died).
+    """
     if not verify_password(body.current_password, user.password_hash):
         raise Unauthorized("Current password is incorrect")
     try:
@@ -130,9 +142,20 @@ async def change_password(
     # portal cookie sessions die too (same trust event as a refresh-token bump)
     from app.api.v1.portal_auth import revoke_user_portal_sessions
 
-    await revoke_user_portal_sessions(db, user.id)
+    n_portal = await revoke_user_portal_sessions(db, user.id)
     await db.commit()
-    return {"success": True, "data": {"changed": True}}
+    return {
+        "success": True,
+        "data": {
+            "changed": True,
+            "all_sessions_revoked": True,
+            "portal_sessions_revoked": n_portal,
+            "notice": (
+                "Password changed and every session (including this one) was "
+                "revoked. Log in again on all devices."
+            ),
+        },
+    }
 
 
 @router.get("/me")

@@ -302,6 +302,10 @@ async def test_notification_prefs_roundtrip(client, driver, db_factory):
         "session_started",
         "session_ended",
         "priority_granted",
+        # M16/#4: GPS-path pushes (priority requested / junction crossed)
+        # now carry prefs-enforced event keys instead of bypassing prefs.
+        "priority_requested",
+        "junction_crossed",
         "officer_override",
     }
     assert all(prefs.values())

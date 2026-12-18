@@ -7,9 +7,14 @@
  * active; the backend runs the real geofence/priority engine on them.
  */
 
-import type { EmergencySession, PriorityEvent } from "../types/models";
+import type {
+  EmergencySession,
+  EventKind,
+  PriorityEvent,
+} from "../types/models";
 
-import { isBackendLinked, request } from "./api";
+import { apiBaseUrl, isBackendLinked, request } from "./api";
+import { getTokens } from "./tokenStorage";
 
 export { apiMyAmbulance } from "./api";
 
@@ -36,6 +41,122 @@ export interface BackendGpsResult {
   status: string;
   duplicate?: boolean;
   should_publish?: boolean;
+}
+
+/**
+ * Map a backend command (GPS response `command` or an SSE event) onto a
+ * driver-visible priority event — contract #1. The server surfaces acked
+ * priority as `{id: "ack:<command_id>", type: "ACK_CONFIRMED"}` and an
+ * officer hold as `{id: "override:<id>", type: "OVERRIDE_HOLD"}`; an ack
+ * means the junction device received the request, never that the physical
+ * signal changed. Returns null for types the driver UI does not narrate.
+ */
+export function driverEventFromCommand(
+  command:
+    { id: string; type: string; approach?: string | null } | null | undefined,
+  timestamp: number,
+): PriorityEvent | null {
+  if (!command?.id || !command.type) return null;
+  const kind: EventKind | null =
+    command.type === "PRIORITY_REQUEST" || command.type === "REISSUE"
+      ? "requested"
+      : command.type === "ACK_CONFIRMED"
+        ? "acknowledged"
+        : command.type === "OVERRIDE_HOLD"
+          ? "override_hold"
+          : command.type === "RELEASE_PRIORITY" ||
+              command.type === "FORCE_RELEASE"
+            ? "released"
+            : null;
+  if (!kind) return null;
+  return {
+    id: command.id,
+    kind,
+    timestamp,
+    ...(command.approach ? { approach: command.approach } : {}),
+  };
+}
+
+/**
+ * Opportunistic SSE subscription (contract #7): GET
+ * /emergencies/{id}/events emitting `{type,id,approach,timestamp}`.
+ * Best-effort only — any failure (old server, no streaming fetch, network)
+ * silently ends the subscription and GPS polling remains the guaranteed
+ * path. Returns an unsubscribe function; never throws.
+ */
+export function subscribeEmergencyEvents(
+  sessionId: string,
+  onEvent: (event: PriorityEvent) => void,
+): () => void {
+  let cancelled = false;
+  let controller: AbortController | null = null;
+  void (async () => {
+    try {
+      const base = apiBaseUrl();
+      if (!base) return;
+      const tokens = await getTokens();
+      if (cancelled || !tokens) return;
+      controller = new AbortController();
+      const res = await fetch(
+        `${base}/api/v1/emergencies/${encodeURIComponent(sessionId)}/events`,
+        {
+          headers: {
+            Authorization: `Bearer ${tokens.access_token}`,
+            Accept: "text/event-stream",
+          },
+          signal: controller.signal,
+        },
+      );
+      const body = (res as { body?: ReadableStream<Uint8Array> | null }).body;
+      if (!res.ok || !body || typeof body.getReader !== "function") return;
+      const reader = body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done || cancelled) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          try {
+            const data = JSON.parse(line.slice(5).trim()) as {
+              id?: string;
+              type?: string;
+              approach?: string | null;
+              timestamp?: string | number;
+            };
+            const ts =
+              typeof data.timestamp === "number"
+                ? data.timestamp
+                : data.timestamp
+                  ? Date.parse(data.timestamp) || Date.now()
+                  : Date.now();
+            const event = driverEventFromCommand(
+              data.id && data.type
+                ? { id: data.id, type: data.type, approach: data.approach }
+                : null,
+              ts,
+            );
+            if (event) onEvent(event);
+          } catch {
+            /* malformed SSE frame — skip it, polling still covers us */
+          }
+        }
+      }
+    } catch {
+      /* SSE unavailable — polling fallback stays (contract #7) */
+    }
+  })();
+  return () => {
+    cancelled = true;
+    try {
+      controller?.abort();
+    } catch {
+      /* ignore */
+    }
+  };
 }
 
 /** One timeline row from GET /emergencies/history (server-built). */
@@ -117,9 +238,12 @@ export function __getActiveBackendSessionId(): string | null {
 export async function backendStart(
   ambulanceId: string,
   hospital?: string,
+  hospitalId?: string,
 ): Promise<BackendSession> {
   const body: Record<string, unknown> = { ambulance_id: ambulanceId };
   if (hospital) body.hospital = hospital;
+  // Sent when picked by id from the registry; older servers ignore it.
+  if (hospitalId) body.hospital_id = hospitalId;
   const session = await request<BackendSession>("/emergencies/start", {
     method: "POST",
     body,
@@ -135,6 +259,7 @@ export async function backendCurrent(): Promise<
       status?: string;
       release_sent?: boolean;
       release_pending?: boolean;
+      command?: BackendGpsResult["command"];
     }
   | {
       active: boolean;
@@ -145,6 +270,7 @@ export async function backendCurrent(): Promise<
       hospital?: string | null;
       release_sent?: boolean;
       release_pending?: boolean;
+      command?: BackendGpsResult["command"];
     }
 > {
   const current = await request<
@@ -158,6 +284,7 @@ export async function backendCurrent(): Promise<
         hospital?: string | null;
         release_sent?: boolean;
         release_pending?: boolean;
+        command?: BackendGpsResult["command"];
       }
   >("/emergencies/current");
   activeBackendSessionId = current.active ? current.session_id : null;
@@ -294,7 +421,23 @@ export function mapHistoryItem(item: BackendHistoryItem): EmergencySession {
         events.push({
           id: e.id,
           kind:
-            normStatus(e.status) === "ACKNOWLEDGED" ? "granted" : "requested",
+            normStatus(e.status) === "ACKNOWLEDGED"
+              ? "acknowledged"
+              : "requested",
+          timestamp,
+          approach: e.approach ?? undefined,
+        });
+      } else if (e.type === "ACK_CONFIRMED") {
+        events.push({
+          id: e.id,
+          kind: "acknowledged",
+          timestamp,
+          approach: e.approach ?? undefined,
+        });
+      } else if (e.type === "OVERRIDE_HOLD") {
+        events.push({
+          id: e.id,
+          kind: "override_hold",
           timestamp,
           approach: e.approach ?? undefined,
         });

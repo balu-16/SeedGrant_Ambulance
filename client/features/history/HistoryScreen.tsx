@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, RefreshControl, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
 import { EventTimeline } from "@/components/EventTimeline";
@@ -32,6 +32,18 @@ export default function HistoryScreen() {
   const router = useRouter();
   const [period, setPeriod] = useState<Period>("All");
   const [query, setQuery] = useState("");
+  // Debounced query for SERVER refetches: typing filters locally at once,
+  // but must not fire a backend request (and a full focus-refetch cycle)
+  // on every keystroke.
+  const [appliedQuery, setAppliedQuery] = useState("");
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => setAppliedQuery(query), 400);
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, [query]);
   const [search, setSearch] = useState(false);
   const [filter, setFilter] = useState(false);
   const [status, setStatus] = useState<"all" | "completed">("all");
@@ -55,7 +67,7 @@ export default function HistoryScreen() {
           limit,
           offset: nextOffset,
           status: status === "completed" ? "COMPLETED" : undefined,
-          q: query || undefined,
+          q: appliedQuery || undefined,
         });
         const mapped = rows.map(mapHistoryItem);
         setRemote((prev) => (append ? [...prev, ...mapped] : mapped));
@@ -66,7 +78,7 @@ export default function HistoryScreen() {
         if (!append) setRemoteError("Couldn't load backend sessions.");
       }
     },
-    [limit, status, query],
+    [limit, status, appliedQuery],
   );
   // Refetch on every focus so newly ended sessions appear without an app
   // restart. A failed fetch keeps the last successful data on screen and
@@ -97,6 +109,8 @@ export default function HistoryScreen() {
     ),
   ];
   const sessions = filterHistory(all, period, query, status);
+  // Month stats are computed from the LOADED rows only (first page + local
+  // history) — labelled honestly below instead of posing as server totals.
   const month = filterHistory(all, "This Month", "", "all");
   const completed = month.filter((s) => s.status === "completed");
   // Avg duration counts only finished (terminal) sessions — still-active
@@ -140,7 +154,9 @@ export default function HistoryScreen() {
             {
               title: "Total Sessions",
               value: month.length,
-              note: "This Month",
+              note: hasMore
+                ? "This Month · loaded so far"
+                : "This Month · loaded",
               icon: "alarm-light",
               color: c.red,
               bg: c.redLight,
@@ -156,7 +172,7 @@ export default function HistoryScreen() {
             {
               title: "Avg. Duration",
               value: `${average} min`,
-              note: "This Month",
+              note: hasMore ? "This Month · loaded" : "This Month · loaded",
               icon: "clock",
               color: c.blue,
               bg: c.blueLight,

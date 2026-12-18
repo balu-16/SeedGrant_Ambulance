@@ -40,13 +40,32 @@ def current_attempt(cmd: EmergencyCommand) -> int:
 
 
 async def allocate_junction_seq(db, junction_id: uuid.UUID) -> int:
-    """Next per-junction monotonic sequence (NULL legacy rows ignored in max)."""
+    """Next per-junction monotonic sequence, allocated atomically (M15).
+
+    The bare ``max(junction_seq)+1`` read races under concurrency: two
+    transactions both read max=N and both insert N+1. Taking a row lock on
+    the parent Junction (SELECT ... FOR UPDATE) serializes allocators per
+    junction for the rest of the caller's transaction, so the max read +
+    subsequent insert are atomic w.r.t. other allocators. On SQLite (test
+    harness) FOR UPDATE is a no-op but the single-writer DB serializes
+    anyway. Falls back to the plain max when the junction row is absent.
+    """
+    from app.models.junction import Junction
+
+    locked = (
+        await db.execute(
+            select(Junction.id).where(Junction.id == junction_id).with_for_update()
+        )
+    ).first()
     row = await db.execute(
         select(func.max(EmergencyCommand.junction_seq)).where(
             EmergencyCommand.junction_id == junction_id
         )
     )
-    return (row.scalar() or 0) + 1
+    nxt = (row.scalar() or 0) + 1
+    if locked is None:  # pragma: no cover - missing junction, caller validates
+        return nxt
+    return nxt
 
 
 async def get_delivery(db, cmd: EmergencyCommand, attempt: int | None = None):

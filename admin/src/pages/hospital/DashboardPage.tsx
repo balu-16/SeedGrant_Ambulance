@@ -64,7 +64,11 @@ export function HospitalDashboardPage() {
       <div className="stat-grid">
         <StatCard
           label="Active Emergencies"
-          value={live.isLoading ? "…" : String(sessions.length)}
+          value={
+            live.isLoading
+              ? "…"
+              : String(live.data?.total ?? sessions.length)
+          }
           tone="red"
           icon="emergency"
         />
@@ -97,6 +101,11 @@ export function HospitalDashboardPage() {
       <SectionTitle>Active Sessions</SectionTitle>
       {live.isLoading ? (
         <Loading label="Loading active sessions" />
+      ) : live.error && sessions.length === 0 ? (
+        <InlineError
+          error={live.error}
+          fallback="Could not load active sessions."
+        />
       ) : sessions.length === 0 ? (
         <Empty
           icon="event_available"
@@ -140,6 +149,11 @@ export function HospitalDashboardPage() {
       </SectionTitle>
       {alerts.isLoading ? (
         <Loading label="Loading alerts" />
+      ) : alerts.error ? (
+        <InlineError
+          error={alerts.error}
+          fallback="Could not load alerts."
+        />
       ) : (alerts.data ?? []).length === 0 ? (
         <Empty
           icon="notifications_off"

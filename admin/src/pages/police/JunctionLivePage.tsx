@@ -309,6 +309,7 @@ export function PoliceJunctionLivePage() {
                 ariaLabel={`Live map of ${junction.name}`}
                 dots={dots}
                 center={center}
+                recenterKey={junction.id}
                 zoom={15}
                 height={400}
               />

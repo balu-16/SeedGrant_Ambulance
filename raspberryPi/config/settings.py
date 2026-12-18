@@ -28,7 +28,19 @@ class Settings:
     detector_imgsz: int = 640
     detector_conf: float = 0.25
     junction_id: str = ""
+    # junctions.yaml block key. Often the junction name (e.g. BENZ-CIRCLE),
+    # while junction_id above is the SERVER junction UUID used for cloud
+    # identity/telemetry. Falls back to junction_id when unset.
+    junction_name: str = ""
     device_api_key: str = ""
+    # Optional stable device identity presented to MQTT (client id/username);
+    # falls back to junction_id when unset. See cloud.CloudClient.
+    device_id: str = ""
+    # Path to junctions.yaml (relative to PI_ROOT unless absolute); the Pi
+    # selects its block by junction_id.
+    junctions_config: str = "config/junctions.yaml"
+    # Bounded command-dedupe memory (oldest keys evicted beyond this).
+    dedupe_max_size: int = 512
     backend_url: str = "http://localhost:8000"
     mqtt_broker_url: str = "mqtt://localhost:1883"
     mqtt_username: str = ""
@@ -49,7 +61,11 @@ def load_settings() -> Settings:
         detector_imgsz=int(g("DETECTOR_IMGSZ", "640")),
         detector_conf=float(g("DETECTOR_CONF", "0.25")),
         junction_id=g("JUNCTION_ID", ""),
+        junction_name=g("JUNCTION_NAME", ""),
         device_api_key=g("DEVICE_API_KEY", ""),
+        device_id=g("DEVICE_ID", ""),
+        junctions_config=g("JUNCTIONS_CONFIG", "config/junctions.yaml"),
+        dedupe_max_size=int(g("DEDUPE_MAX_SIZE", "512")),
         backend_url=g("BACKEND_URL", "http://localhost:8000"),
         mqtt_broker_url=g("MQTT_BROKER_URL", "mqtt://localhost:1883"),
         mqtt_username=g("MQTT_USERNAME", ""),

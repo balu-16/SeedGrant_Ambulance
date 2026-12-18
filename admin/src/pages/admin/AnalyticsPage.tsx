@@ -10,6 +10,7 @@ import { fetchAnalytics, listJunctions } from "@/services/portal";
 import { statusTone } from "@/components/helpers";
 import { PageHeader, Row, StatCard, Card, Txt } from "@/components/ui";
 import { shortId } from "@/pages/admin/shared";
+import { peakHourRows } from "@/pages/shared/format";
 import { BarList, ErrorCard, LoadingBlock, MiniButton } from "@/pages/admin/widgets";
 import "@/pages/admin/admin.css";
 
@@ -167,6 +168,20 @@ export function AnalyticsPage() {
                     tone: statusTone(label),
                   }),
                 )}
+              />
+            </Card>
+
+            <Card style={{ gridColumn: "1 / -1" }}>
+              <Txt as="div" style={{ fontWeight: 600, marginBottom: 10 }}>
+                Peak hours (emergencies by hour of day)
+              </Txt>
+              <BarList
+                rows={peakHourRows(data.hourly_histogram).map((r) => ({
+                  label: r.label,
+                  value: r.value,
+                  tone: "blue" as const,
+                }))}
+                emptyText="No hourly data in this range."
               />
             </Card>
 

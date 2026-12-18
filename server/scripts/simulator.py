@@ -343,6 +343,90 @@ async def journey(base: str, dev_key: str, gap: float, skip_long_waits: bool) ->
             f"http {code}",
         )
 
+        # 3b. Device panels (M9): the Pi contract is heartbeat + telemetry
+        # (build_telemetry_payload shape) + detections. Publish all three
+        # with the device key so the demo police/admin device panels and
+        # detection lists are populated, not empty. Detections require an
+        # open command for (session, junction) — the acked priority above
+        # satisfies that server-side check.
+        from datetime import UTC as _UTC
+        from datetime import datetime as _dt
+
+        _now = _dt.now(_UTC).isoformat()
+        heartbeat_payload = {
+            "junction_id": jid,
+            "state": "PRIORITY",
+            "cameras": ["WEST"],
+            "decision_mode": "priority",
+            "degraded": [],
+            "at": _now,
+        }
+        code, body = await _req(
+            c, "POST", "/devices/heartbeat", None,
+            headers={"X-Device-Api-Key": dev_key},
+            json={"payload": heartbeat_payload},
+        )
+        check(
+            "device heartbeat recorded (state echoed)",
+            code == 200 and body.get("data", {}).get("state") == "PRIORITY",
+            f"http {code}",
+        )
+        telemetry_payload = {
+            "at": _now,
+            "junction_id": jid,
+            "detections": [
+                {
+                    "session_id": sid,
+                    "junction_id": jid,
+                    "vehicle_class": "car",
+                    "class_name": "Sedan",
+                    "confidence": 0.88,
+                    "bbox": {"x1": 10.0, "y1": 20.0, "x2": 100.0, "y2": 120.0},
+                    "approach": "WEST",
+                    "track_id": 1,
+                }
+            ],
+            "ignored_detections": 0,
+            "per_approach": {
+                "WEST": {
+                    "counts": {"car": 1},
+                    "density": 0.4,
+                    "tracks": 1,
+                    "latency_s": 0.05,
+                }
+            },
+            "decision": {"mode": "priority", "approach": "WEST"},
+            "signal": {"gpio_applied": False, "backend": "simulator"},
+            "heartbeat": heartbeat_payload,
+            "degraded": [],
+        }
+        code, body = await _req(
+            c, "POST", "/devices/telemetry", None,
+            headers={"X-Device-Api-Key": dev_key},
+            json={"junction_id": jid, "payload": telemetry_payload},
+        )
+        check("device telemetry ingested", code == 200, f"http {code}")
+        code, body = await _req(
+            c, "POST", "/vision/detections", None,
+            headers={"X-Device-Api-Key": dev_key},
+            json=telemetry_payload["detections"],
+        )
+        check(
+            "detections ingested via device key",
+            code == 200 and body.get("data", {}).get("stored") == 1,
+            f"http {code} {body.get('data')}",
+        )
+        code, body = await _req(
+            c, "GET", "/vision/detections", admin_tok,
+            params={"junction_id": jid, "limit": 5},
+        )
+        rows = (body.get("data", {}) or {}).get("items", []) if code == 200 else []
+        check(
+            "detections visible in admin list (paged shape)",
+            code == 200 and any(r.get("class_name") == "Sedan" for r in rows),
+            f"http {code} rows={len(rows)}",
+        )
+
         # 4. POLICE HOLD → release published (device had the command: SENT/ACKED)
         code, body = await _req(
             c, "POST", f"/junctions/{jid}/override", police_tok,

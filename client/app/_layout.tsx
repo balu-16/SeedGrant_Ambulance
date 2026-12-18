@@ -12,10 +12,17 @@ import {
   addNotificationListeners,
   configureNotifications,
   getExpoPushToken,
+  recordPushToInbox,
   requestPermissions,
+  routeForPushData,
   scheduleWelcomeNotification,
   sendTokenToBackend,
+  toInboxItem,
 } from "@/services/notifications";
+import * as Notifications from "expo-notifications";
+
+/** Push notification ids already routed from a cold-start tap (once only). */
+const routedColdStartIds = new Set<string>();
 /**
  * Push setup: handler + permissions + token → backend register. Re-runs when
  * the auth state changes — registration needs the driver's access token,
@@ -32,13 +39,25 @@ function usePushSetup() {
   useEffect(() => {
     configureNotifications();
     const unsubscribe = addNotificationListeners({
-      onResponse: () => {
-        // Tapping any push lands the driver on Home (active-emergency
-        // context). Best-effort: auth guards still apply when logged out.
+      onReceived: (notification) => {
+        // Foreground push: the OS handler shows the banner AND the payload
+        // is routed into the app inbox — never silently discarded.
+        const item = toInboxItem(notification, Date.now());
+        if (item) void recordPushToInbox(item);
+      },
+      onResponse: (response) => {
+        // Tap (foreground/background): record + route by payload, not a
+        // blanket Home jump — ended sessions land on History, etc.
+        const item = toInboxItem(response.notification, Date.now());
+        if (item) void recordPushToInbox(item);
         try {
-          router.push("/(tabs)/home");
+          router.push(routeForPushData(item?.data) as never);
         } catch {
-          /* ignore navigation errors */
+          try {
+            router.push("/(tabs)/home");
+          } catch {
+            /* ignore navigation errors */
+          }
         }
       },
       onTokenRefresh: (refreshed) => {
@@ -54,6 +73,20 @@ function usePushSetup() {
         })();
       },
     });
+    // Cold start: app was quit and opened by tapping a push — the live
+    // listeners above may never fire, so route the last response once.
+    void (async () => {
+      try {
+        const last = await Notifications.getLastNotificationResponseAsync();
+        const item = last ? toInboxItem(last.notification, Date.now()) : null;
+        if (!item || routedColdStartIds.has(item.id)) return;
+        routedColdStartIds.add(item.id);
+        await recordPushToInbox(item);
+        router.push(routeForPushData(item.data) as never);
+      } catch {
+        /* no cold-start launch, or navigation not ready yet */
+      }
+    })();
     if (!authed) return unsubscribe;
     let cancelled = false;
     (async () => {

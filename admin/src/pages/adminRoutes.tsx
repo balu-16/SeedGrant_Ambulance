@@ -10,6 +10,8 @@
 
 import type { ReactNode } from "react";
 import { DashboardPage } from "@/pages/admin/DashboardPage";
+import { AdminSettingsPage } from "@/pages/admin/SettingsPage";
+import { PoliceCommandLogPage } from "@/pages/police/CommandLogPage";
 import { EmergenciesPage } from "@/pages/admin/EmergenciesPage";
 import { FleetPage } from "@/pages/admin/FleetPage";
 import { HospitalsPage } from "@/pages/admin/HospitalsPage";
@@ -41,6 +43,9 @@ const adminRoutes: AdminRoute[] = [
   { path: "/analytics", element: <LazyAnalyticsPage />, roles: ["admin"] },
   { path: "/audit", element: <LazyAuditPage />, roles: ["admin"] },
   { path: "/system", element: <LazySystemPage />, roles: ["admin"] },
+  { path: "/settings", element: <AdminSettingsPage />, roles: ["admin"] },
+  // Historical command log (M11): shared page; ADMIN sees every junction.
+  { path: "/commands", element: <PoliceCommandLogPage />, roles: ["admin"] },
 ];
 
 export default adminRoutes;

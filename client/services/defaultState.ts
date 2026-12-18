@@ -39,6 +39,6 @@ export function initialState(): AppState {
     },
     active: null,
     history: [],
-    settings: { reducedMotion: false, confirmEmergency: false },
+    settings: { reducedMotion: false, confirmEmergency: true },
   };
 }

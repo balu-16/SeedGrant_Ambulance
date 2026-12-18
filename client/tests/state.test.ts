@@ -81,12 +81,19 @@ test("session events come from the backend command stream, not a simulator", () 
   });
   state = reducer(state, {
     type: "sessionEvent",
-    event: { id: "c1-ack", kind: "granted", timestamp: now + 4000 },
+    event: { id: "c1-ack", kind: "acknowledged", timestamp: now + 4000 },
   });
   assert.deepEqual(
     state.active?.events.map((e) => e.kind),
-    ["started", "requested", "granted"],
+    ["started", "requested", "acknowledged"],
   );
+  // Contract #1 dedupe: the same synthetic ack id arriving again (SSE +
+  // GPS poll) must not duplicate the event.
+  const dup = reducer(state, {
+    type: "sessionEvent",
+    event: { id: "c1-ack", kind: "acknowledged", timestamp: now + 5000 },
+  });
+  assert.equal(dup, state);
   // unknown junction placeholders never appear in events
   assert.equal(state.active?.junctionsCrossed, 0);
 });
@@ -229,7 +236,7 @@ test("backend history rows map to real sessions with events and distance", () =>
   assert.equal(mapped.status, "completed");
   assert.deepEqual(
     mapped.events.map((e) => e.kind),
-    ["started", "granted", "released", "ended"],
+    ["started", "acknowledged", "released", "ended"],
   );
   // rows without a usable fix keep unusable coordinates, never fabricated ones
   const noFix = mapHistoryItem({

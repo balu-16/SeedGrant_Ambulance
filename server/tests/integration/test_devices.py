@@ -174,14 +174,16 @@ async def test_pending_commands_only_for_own_junction(client, admin, db_factory,
     items = r.json()["data"]
     assert [i["id"] for i in items] == [str(cmd.id)]
     assert all(i["correlation_id"] and len(i["correlation_id"]) == 64 for i in items)
-    # polling flips PENDING → SENT
+    # M16/contract #2 (updated from the old SENT-flip contract): polling does
+    # NOT flip PENDING → SENT; the command stays PENDING until acked so a
+    # lost ack cannot make it invisible to subsequent polls.
     async with db_factory() as s:
         rows = (
             (await s.execute(select(EmergencyCommand).where(EmergencyCommand.id == cmd.id)))
             .scalars()
             .all()
         )
-        assert rows[0].status == "SENT"
+        assert rows[0].status == "PENDING"
 
 
 async def test_device_key_rotation_invalidates_old_key(

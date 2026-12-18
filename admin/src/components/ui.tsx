@@ -290,6 +290,18 @@ export function Table<T>({
             <tr
               key={keyOf(row)}
               onClick={onRowClick ? () => onRowClick(row) : undefined}
+              tabIndex={onRowClick ? 0 : undefined}
+              role={onRowClick ? "button" : undefined}
+              onKeyDown={
+                onRowClick
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onRowClick(row);
+                      }
+                    }
+                  : undefined
+              }
               style={onRowClick ? { cursor: "pointer" } : undefined}
             >
               {columns.map((c) => (

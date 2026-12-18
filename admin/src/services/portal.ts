@@ -362,3 +362,163 @@ export function changePassword(
     body: { current_password: currentPassword, new_password: newPassword },
   });
 }
+
+// ---- dashboard counts (M14: real counts, not the capped-100 live list) -----
+
+export interface LiveCounts {
+  active_emergencies?: number;
+  pending_commands?: number;
+  [key: string]: unknown;
+}
+
+/**
+ * Pure parser for the server counts payload (field names tolerated:
+ * active_emergencies/active, pending_commands/commands_pending/pending).
+ * Returns undefined fields when the server did not provide them — callers
+ * must label any fallback derived from the capped live list as such.
+ */
+export function parseLiveCounts(data: unknown): LiveCounts {
+  if (!data || typeof data !== "object") return {};
+  const d = data as Record<string, unknown>;
+  const num = (...keys: string[]): number | undefined => {
+    for (const k of keys) {
+      const v = d[k];
+      if (typeof v === "number" && Number.isFinite(v)) return v;
+    }
+    return undefined;
+  };
+  return {
+    active_emergencies: num("active_emergencies", "active", "total_active"),
+    pending_commands: num(
+      "pending_commands",
+      "commands_pending",
+      "pending",
+      "current_pending",
+    ),
+  };
+}
+
+/** GET /admin/counts — uncapped headline counts (pending from shown rows is NOT this). */
+export async function fetchLiveCounts(): Promise<LiveCounts> {
+  return parseLiveCounts(await request<unknown>("/admin/counts"));
+}
+
+// ---- hospital-ownership review (ADMIN, M11) ---------------------------------
+
+/** PATCH /admin/emergencies/{sid}/hospital-ownership — NULL-owner sessions only. */
+export function reviewHospitalOwnership(
+  sid: string,
+  hospitalId: string,
+  reason: string,
+): Promise<{
+  id: string;
+  owner_hospital_id: string;
+  owner_hospital_name: string;
+  updated: boolean;
+}> {
+  return request(`/admin/emergencies/${sid}/hospital-ownership`, {
+    method: "PATCH",
+    body: { hospital_id: hospitalId, reason },
+  });
+}
+
+// ---- portal start/simulate emergency (ADMIN on behalf of driver, M28) ------
+
+/** POST /emergencies/start — server allows ADMIN for an ambulance with an assigned driver. */
+export function startEmergencyFromPortal(
+  ambulanceId: string,
+  hospitalName?: string,
+): Promise<{ session_id: string; status: string; ambulance_id: string; driver_id?: string }> {
+  return request("/emergencies/start", {
+    method: "POST",
+    body: {
+      ambulance_id: ambulanceId,
+      ...(hospitalName ? { hospital: hospitalName } : {}),
+    },
+  });
+}
+
+// ---- session tracking: trail + destination (contract #6 / M26) -------------
+
+export interface TrackingPoint {
+  latitude: number;
+  longitude: number;
+  recorded_at: string | null;
+}
+
+export interface SessionTracking {
+  trail: TrackingPoint[];
+  destination: { latitude: number; longitude: number; name?: string } | null;
+  route: TrackingPoint[];
+}
+
+/** Pure parser: tolerate trail/gps_trail/points + destination(_hospital) shapes. */
+export function parseSessionTracking(data: unknown): SessionTracking {
+  const empty: SessionTracking = { trail: [], destination: null, route: [] };
+  if (!data || typeof data !== "object") return empty;
+  const d = data as Record<string, unknown>;
+  const points = (v: unknown): TrackingPoint[] => {
+    if (!Array.isArray(v)) return [];
+    return v
+      .map((p) => {
+        if (!p || typeof p !== "object") return null;
+        const o = p as Record<string, unknown>;
+        const lat = typeof o.latitude === "number" ? o.latitude : Number(o.lat);
+        const lng =
+          typeof o.longitude === "number" ? o.longitude : Number(o.lng);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+        if (lat === 0 && lng === 0) return null;
+        return {
+          latitude: lat,
+          longitude: lng,
+          recorded_at:
+            typeof o.recorded_at === "string"
+              ? o.recorded_at
+              : typeof o.at === "string"
+                ? o.at
+                : null,
+        };
+      })
+      .filter((p): p is TrackingPoint => p !== null);
+  };
+  const destRaw = (d.destination ?? d.destination_hospital ?? d.hospital) as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  let destination: SessionTracking["destination"] = null;
+  if (destRaw && typeof destRaw === "object") {
+    const lat =
+      typeof destRaw.latitude === "number"
+        ? destRaw.latitude
+        : Number(destRaw.lat);
+    const lng =
+      typeof destRaw.longitude === "number"
+        ? destRaw.longitude
+        : Number(destRaw.lng);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lng) &&
+      !(lat === 0 && lng === 0)
+    ) {
+      destination = {
+        latitude: lat,
+        longitude: lng,
+        name: typeof destRaw.name === "string" ? destRaw.name : undefined,
+      };
+    }
+  }
+  return {
+    trail: points(d.trail ?? d.gps_trail ?? d.points ?? d.gps_points),
+    destination,
+    route: points(d.route ?? d.route_polyline ?? d.polyline),
+  };
+}
+
+/** GET /emergencies/{sid}/tracking — recent trail + destination + route. */
+export async function fetchSessionTracking(
+  sid: string,
+): Promise<SessionTracking> {
+  return parseSessionTracking(
+    await request<unknown>(`/emergencies/${sid}/tracking`),
+  );
+}

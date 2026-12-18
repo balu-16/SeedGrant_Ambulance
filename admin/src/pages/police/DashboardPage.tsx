@@ -12,7 +12,8 @@ import { useAuth } from "@/app/auth-context";
 import { currentNavItem, type PortalRole } from "@/app/nav";
 import { Badge, Card, Empty, PageHeader, SectionTitle, Txt } from "@/components/ui";
 import { fetchLive, listDevices, listJunctions } from "@/services/portal";
-import { Loading, InlineError } from "@/pages/shared/bits";
+import { Loading, InlineError, FreshnessCaption, StaleBanner } from "@/pages/shared/bits";
+import { isStale, useFreshnessThresholds } from "@/pages/shared/freshness";
 import { statusBadgeTone } from "@/pages/shared/format";
 
 const LIVE_REFRESH = 10_000;
@@ -35,6 +36,10 @@ export function PoliceDashboardPage() {
     queryFn: fetchLive,
     refetchInterval: LIVE_REFRESH,
   });
+  const thresholds = useFreshnessThresholds();
+  const stale =
+    live.data !== undefined &&
+    isStale(live.dataUpdatedAt, thresholds.portalStaleSeconds);
 
   const mine = (junctions.data ?? []).filter((j) => junctionIds.includes(j.id));
   const deviceByJunction = new Map(
@@ -63,6 +68,11 @@ export function PoliceDashboardPage() {
           fallback="Could not load your junctions."
         />
       )}
+
+      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+        <FreshnessCaption updatedAt={live.dataUpdatedAt} />
+      </div>
+      <StaleBanner stale={stale} />
 
       {junctions.isLoading ? (
         <Loading label="Loading junctions" />

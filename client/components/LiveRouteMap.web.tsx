@@ -195,7 +195,11 @@ export function LiveRouteMap({
     const destKey = usable(destination)
       ? `${(destination as LatLon).latitude}:${(destination as LatLon).longitude}`
       : "";
-    const shouldFit = prevDestKeyRef.current !== destKey;
+    // Fit only on a genuine destination change (or first destination
+    // arrival) — never on empty→empty GPS-only updates.
+    const shouldFit =
+      (prevDestKeyRef.current === null && destKey !== "") ||
+      (prevDestKeyRef.current !== null && prevDestKeyRef.current !== destKey);
     post({
       type: "update",
       apiBase,

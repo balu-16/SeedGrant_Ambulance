@@ -148,10 +148,18 @@ export const NAV_ITEMS: readonly NavItem[] = [
     subtitle: "Fleet emergency, timeout and device-offline alerts",
   },
   {
+    to: "/alerts",
+    label: "Alerts",
+    icon: "notifications_active",
+    roles: ["police"],
+    subtitle:
+      "Expired commands, timeouts and device-offline alerts for your junctions",
+  },
+  {
     to: "/settings",
     label: "Settings",
     icon: "settings",
-    roles: ["hospital", "police"],
+    roles: ["admin", "hospital", "police"],
     subtitle: "Profile, password and notification preferences",
   },
   // ---- POLICE ----
@@ -159,8 +167,8 @@ export const NAV_ITEMS: readonly NavItem[] = [
     to: "/commands",
     label: "Command Log",
     icon: "terminal",
-    roles: ["police"],
-    subtitle: "Commands for your junctions with status and retries",
+    roles: ["admin", "police"],
+    subtitle: "Commands with status and retries",
   },
 ];
 

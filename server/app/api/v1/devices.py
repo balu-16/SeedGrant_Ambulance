@@ -71,11 +71,25 @@ async def rotate_key(did: uuid.UUID, db=Depends(get_db), admin=Depends(require_r
 
 @router.post("/devices/heartbeat")
 async def heartbeat(body: HeartbeatIn, db=Depends(get_db), dev: Device = Depends(device_from_key)):
+    # M22: heartbeat is wired state, not a no-op — it persists the heartbeat
+    # row (payload incl. Pi `state`/`cameras`/`decision_mode`), flips the
+    # device online + last_seen, and echoes the accepted state + server
+    # time so callers can confirm what the server recorded.
     db.add(Heartbeat(device_id=dev.id, payload=body.payload))
     dev.is_online = True
-    dev.last_seen_at = datetime.now(UTC)
+    now = datetime.now(UTC)
+    dev.last_seen_at = now
     await db.commit()
-    return {"success": True, "data": {"online": True}}
+    payload = body.payload if isinstance(body.payload, dict) else {}
+    return {
+        "success": True,
+        "data": {
+            "online": True,
+            "server_time": now.isoformat(),
+            "state": payload.get("state"),
+            "junction_id": str(dev.junction_id) if dev.junction_id else None,
+        },
+    }
 
 
 @router.post("/devices/telemetry")

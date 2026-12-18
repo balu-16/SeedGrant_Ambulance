@@ -1,6 +1,9 @@
 {
   "name": "ambulance-driver",
   "main": "expo-router/entry",
+  "engines": {
+    "node": ">=22.22.0"
+  },
   "version": "1.0.0",
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",

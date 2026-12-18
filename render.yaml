@@ -15,6 +15,15 @@ services:
         value: real
       - key: CORS_ORIGINS
         value: https://seedgrant-admin.vercel.app,http://localhost:5173
+      # M19: Render is the trusted proxy that terminates client connections;
+      # honor X-Forwarded-For so the auth rate limiter keys on the real
+      # client IP instead of collapsing every user into the proxy bucket.
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      # M33: TrustedHost allowlist for the backend's own public hostnames
+      # (CORS origin hosts + loopback are always allowed in code).
+      - key: ALLOWED_HOSTS
+        value: "*.onrender.com"
       - key: DATABASE_URL
         sync: false
       - key: SYNC_DATABASE_URL
