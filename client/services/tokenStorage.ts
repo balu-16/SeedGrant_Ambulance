@@ -82,13 +82,20 @@ export async function getTokens(): Promise<BackendTokens | null> {
 export async function saveTokens(tokens: BackendTokens): Promise<void> {
   const raw = JSON.stringify(tokens);
   const store = await getSecureStore();
-  if (!store) {
-    await AsyncStorage.setItem(TOKENS_KEY, raw);
-    return;
+  if (store) {
+    try {
+      await store.setItemAsync(TOKENS_KEY, raw);
+      // Best effort: drop any plaintext copy left by older app versions.
+      await AsyncStorage.removeItem(TOKENS_KEY).catch(() => undefined);
+      return;
+    } catch {
+      // A keystore failure must never block sign-in: fall through to
+      // AsyncStorage (getTokens migrates that copy back on read).
+      // Runtime-verified on device: POST /auth/login 200, then a
+      // SecureStore throw surfaced as a generic "Login failed".
+    }
   }
-  await store.setItemAsync(TOKENS_KEY, raw);
-  // Best effort: drop any plaintext copy left by older app versions.
-  await AsyncStorage.removeItem(TOKENS_KEY).catch(() => undefined);
+  await AsyncStorage.setItem(TOKENS_KEY, raw);
 }
 
 export async function clearTokens(): Promise<void> {
