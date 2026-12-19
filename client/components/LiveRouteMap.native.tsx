@@ -79,6 +79,7 @@ export function LiveRouteMap({
   const [ready, setReady] = useState(false);
   const [initSent, setInitSent] = useState(false);
   const [basemapError, setBasemapError] = useState<string | null>(null);
+  const basemapRetriesRef = useRef(0);
   const webRef = useRef<unknown>(null);
   const didFitRef = useRef(false);
   const prevDestKeyRef = useRef<string | null>(null);
@@ -246,17 +247,36 @@ export function LiveRouteMap({
     };
   }, []);
 
-  const onMessage = useCallback((e: { nativeEvent: { data: string } }) => {
-    try {
-      const msg = JSON.parse(e.nativeEvent.data) as {
-        type?: string;
-        message?: string;
-      };
-      if (msg.type === "ready") setReady(true);
-      else if (msg.type === "error")
-        setBasemapError(String(msg.message ?? "Basemap unavailable"));
-    } catch {}
+  // Never surface renderer/MapLibre raw error text (URLs, status codes) —
+  // retry the basemap init a couple of times (transient tile failures are
+  // common), then fall back in plain language.
+  const handleBasemapError = useCallback(() => {
+    if (basemapRetriesRef.current < 2) {
+      basemapRetriesRef.current += 1;
+      setBasemapError(null);
+      setInitSent(false);
+    } else {
+      setBasemapError("Map couldn't load right now — showing route status");
+    }
   }, []);
+
+  const onMessage = useCallback(
+    (e: { nativeEvent: { data: string } }) => {
+      try {
+        const msg = JSON.parse(e.nativeEvent.data) as {
+          type?: string;
+          message?: string;
+        };
+        if (msg.type === "ready") setReady(true);
+        else if (msg.type === "style-loaded") {
+          // Recovery clears the error and rearms the retry budget.
+          basemapRetriesRef.current = 0;
+          setBasemapError(null);
+        } else if (msg.type === "error") handleBasemapError();
+      } catch {}
+    },
+    [handleBasemapError],
+  );
 
   const onShouldStartLoadWithRequest = useCallback(
     (request: { url: string }) => {
@@ -358,9 +378,7 @@ export function LiveRouteMap({
         injectedJavaScript="true;"
         onMessage={onMessage}
         onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
-        onError={() =>
-          setBasemapError("Basemap unavailable — showing route status")
-        }
+        onError={handleBasemapError}
         style={{ width: "100%", height: "100%" }}
         containerStyle={{ width: "100%", height: "100%" }}
         // @ts-expect-error ref forwarding for injection

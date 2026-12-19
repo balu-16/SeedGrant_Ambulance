@@ -62,6 +62,7 @@ export function LiveRouteMap({
   const [ready, setReady] = useState(false);
   const [initSent, setInitSent] = useState(false);
   const [basemapError, setBasemapError] = useState<string | null>(null);
+  const basemapRetriesRef = useRef(0);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const containerRef = useRef<View | null>(null);
   const didFitRef = useRef(false);
@@ -139,11 +140,23 @@ export function LiveRouteMap({
           typeof ev.data === "string" ? JSON.parse(ev.data) : ev.data;
         if (!data || typeof data !== "object") return;
         if ((data as { type?: string }).type === "ready") setReady(true);
-        else if ((data as { type?: string }).type === "error") {
-          const msg = String(
-            (data as { message?: unknown }).message ?? "Basemap unavailable",
-          );
-          setBasemapError(msg);
+        else if ((data as { type?: string }).type === "style-loaded") {
+          // Recovery clears the error and rearms the retry budget.
+          basemapRetriesRef.current = 0;
+          setBasemapError(null);
+        } else if ((data as { type?: string }).type === "error") {
+          // Never surface renderer/MapLibre raw error text (URLs, status
+          // codes) — retry the basemap init a couple of times (transient
+          // tile failures are common), then fall back in plain language.
+          if (basemapRetriesRef.current < 2) {
+            basemapRetriesRef.current += 1;
+            setBasemapError(null);
+            setInitSent(false);
+          } else {
+            setBasemapError(
+              "Map couldn't load right now — showing route status",
+            );
+          }
         }
       } catch {}
     };
