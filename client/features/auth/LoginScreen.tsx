@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import {
+  Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -15,6 +16,12 @@ import { Button, Field, Icon, Row, Txt } from "@/components/ui";
 import { colors as c, images } from "@/constants/theme";
 import { useApp } from "@/hooks/useApp";
 import { authService } from "@/services/auth";
+import {
+  getCurrentFixOnce,
+  hasGpsPermission,
+  requestGpsPermission,
+} from "@/services/location";
+import { requestLocationAfterLogin } from "@/services/login-location";
 export default function LoginScreen() {
   const { width: ww } = useWindowDimensions();
   const width = Math.min(ww, 600);
@@ -35,6 +42,31 @@ export default function LoginScreen() {
     try {
       const auth = await authService.signIn(identifier, password);
       dispatch({ type: "login", auth });
+      // Location right after login (delivery-app pattern): rationale,
+      // then the system prompt, then prime GPS so home is live at once.
+      // Fire-and-forget after dispatch — denying never blocks access.
+      void requestLocationAfterLogin({
+        confirm: () =>
+          Platform.OS === "web"
+            ? Promise.resolve(true)
+            : new Promise<boolean>((resolve) => {
+                Alert.alert(
+                  "Location needed",
+                  "SeedGrant uses your location during an emergency to guide traffic priority for your ambulance all the way to the hospital.",
+                  [
+                    {
+                      text: "Not now",
+                      style: "cancel",
+                      onPress: () => resolve(false),
+                    },
+                    { text: "Continue", onPress: () => resolve(true) },
+                  ],
+                );
+              }),
+        hasPermission: hasGpsPermission,
+        requestPermission: requestGpsPermission,
+        primeFix: () => getCurrentFixOnce(),
+      }).catch(() => undefined);
     } catch (e) {
       setError(
         e instanceof Error ? e.message : "Unable to sign in. Please retry.",
