@@ -253,8 +253,6 @@ async def _filter_missing_source_layers(style: dict, provider: OlaProvider, req_
                 source=name,
                 request_id=req_id,
             )
-    if not available:
-        return style
     filtered = filter_missing_source_layers(style, available)
     dropped = len(style.get("layers") or []) - len(filtered.get("layers") or [])
     if dropped:

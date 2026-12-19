@@ -467,6 +467,28 @@ def test_filter_missing_source_layers_and_data_tilejson_patterns():
     assert validate_asset_path("tiles/vector/v1/fonts/Open Sans/0-255.pbf")[2] == "glyph"
 
 
+def test_filter_drops_vectordata_source_unconditionally():
+    # Even when no TileJSON could be fetched (available={}), the vectordata
+    # source entry and its layers must go: MapLibre fetches the TileJSON on
+    # source add regardless of layers, and its failures abort the style.
+    style = {
+        "version": 8,
+        "sources": {
+            "vectordata": {"type": "vector", "url": "/api/v1/maps/assets/x.json"},
+            "openmaptiles": {"type": "vector", "url": "/api/v1/maps/assets/y.json"},
+        },
+        "layers": [
+            {"id": "hyper", "source": "vectordata", "source-layer": "hyperchargers"},
+            {"id": "water", "source": "openmaptiles", "source-layer": "water"},
+        ],
+    }
+    out = filter_missing_source_layers(style, {})
+    assert "vectordata" not in out["sources"]
+    assert "openmaptiles" in out["sources"]
+    assert [layer["id"] for layer in out["layers"]] == ["water"]
+    assert "vectordata" in style["sources"]  # original untouched
+
+
 def test_rewrite_style_base_url_absolutizes_sprite_and_glyphs_only():
     style = {
         "version": 8,

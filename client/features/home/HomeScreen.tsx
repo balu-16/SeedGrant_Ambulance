@@ -329,7 +329,8 @@ export default function HomeScreen() {
       ]);
       if (cancelled) return;
       setIdleFix(fix);
-      if (last) setLastKnownFix(last);
+      if (fix) setLastKnownFix({ ...fix, savedAt: Date.now() });
+      else if (last) setLastKnownFix(last);
       if (!fix) setGpsDenied(!(await hasGpsPermission()));
     })();
     return () => {

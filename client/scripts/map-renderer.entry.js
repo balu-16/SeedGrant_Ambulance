@@ -6,6 +6,8 @@
 (function () {
   var map = null;
   var ready = false;
+  var errorPostedForInit = false;
+  var resizeHandler = null;
   var assetToken = "";
   var apiBase = "";
   var markers = { origin: null, destination: null };
@@ -155,7 +157,9 @@
   function fitBounds(origin, destination, route) {
     if (!map) return;
     var coords = [];
-    if (Array.isArray(route)) for (var i = 0; i < route.length; i++) if (isUsable(route[i])) coords.push(toLngLat(route[i]));
+    if (Array.isArray(route))
+      for (var i = 0; i < route.length; i++)
+        if (isUsable(route[i])) coords.push(toLngLat(route[i]));
     if (isUsable(origin)) coords.push(toLngLat(origin));
     if (isUsable(destination)) coords.push(toLngLat(destination));
     if (coords.length === 0) return;
@@ -175,9 +179,12 @@
   }
 
   function initMap(payload) {
+    errorPostedForInit = false;
     var style = payload.style;
-    assetToken = typeof payload.asset_token === "string" ? payload.asset_token : "";
-    if (payload.assetToken && typeof payload.assetToken === "string") assetToken = payload.assetToken;
+    assetToken =
+      typeof payload.asset_token === "string" ? payload.asset_token : "";
+    if (payload.assetToken && typeof payload.assetToken === "string")
+      assetToken = payload.assetToken;
     apiBase = typeof payload.apiBase === "string" ? payload.apiBase : apiBase;
     if (!style || typeof style !== "object") {
       post("error", { message: "Invalid style" });
@@ -189,6 +196,10 @@
     }
     // Dispose previous map if re-init with new style (should be rare).
     if (map) {
+      if (resizeHandler) {
+        window.removeEventListener("resize", resizeHandler);
+        resizeHandler = null;
+      }
       try {
         map.remove();
       } catch (e) {}
@@ -201,7 +212,8 @@
     var route = payload.route;
     if (isUsable(origin)) center = toLngLat(origin);
     else if (isUsable(destination)) center = toLngLat(destination);
-    else if (Array.isArray(route) && route.length && isUsable(route[0])) center = toLngLat(route[0]);
+    else if (Array.isArray(route) && route.length && isUsable(route[0]))
+      center = toLngLat(route[0]);
     if (!center) center = [80.65, 16.51]; // Vijayawada fallback, will recenter on data
 
     try {
@@ -214,7 +226,9 @@
         transformRequest: transformRequestImpl,
       });
     } catch (e) {
-      post("error", { message: e && e.message ? String(e.message) : "Map failed to start" });
+      post("error", {
+        message: e && e.message ? String(e.message) : "Map failed to start",
+      });
       return;
     }
 
@@ -232,7 +246,8 @@
         window.requestAnimationFrame(resizeMap);
       });
     }
-    window.addEventListener("resize", resizeMap);
+    resizeHandler = resizeMap;
+    window.addEventListener("resize", resizeHandler);
     setTimeout(resizeMap, 350);
 
     map.on("load", function () {
@@ -245,14 +260,23 @@
       post("style-loaded");
     });
     map.on("error", function (ev) {
-      var msg = ev && ev.error ? String(ev.error.message || ev.error) : "Map error";
+      // One error per init attempt: a burst of tile failures must not
+      // burn the host's retry budget before a retry even lands.
+      if (errorPostedForInit) return;
+      errorPostedForInit = true;
+      var msg =
+        ev && ev.error ? String(ev.error.message || ev.error) : "Map error";
       post("error", { message: msg });
     });
-    map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
+    map.addControl(
+      new maplibregl.AttributionControl({ compact: true }),
+      "bottom-right",
+    );
   }
 
   function update(payload) {
-    if (typeof payload.asset_token === "string") assetToken = payload.asset_token;
+    if (typeof payload.asset_token === "string")
+      assetToken = payload.asset_token;
     if (typeof payload.assetToken === "string") assetToken = payload.assetToken;
     if (typeof payload.apiBase === "string") apiBase = payload.apiBase;
     if (!map) {
@@ -260,7 +284,11 @@
       return;
     }
     // Token-only updates never remount or reset the view.
-    if (payload.style && (!map.getStyle || JSON.stringify(payload.style) !== JSON.stringify(map.getStyle()))) {
+    if (
+      payload.style &&
+      (!map.getStyle ||
+        JSON.stringify(payload.style) !== JSON.stringify(map.getStyle()))
+    ) {
       // Avoid resetting view on token-only refresh; only update style if it changed structurally.
       try {
         // Keep camera: store current center/zoom, restore after setStyle.
@@ -270,15 +298,22 @@
         map.once("style.load", function () {
           map.setCenter(c);
           map.setZoom(z);
-          upsertMarker("origin", payload.origin !== undefined ? payload.origin : null);
-          upsertMarker("destination", payload.destination !== undefined ? payload.destination : null);
+          upsertMarker(
+            "origin",
+            payload.origin !== undefined ? payload.origin : null,
+          );
+          upsertMarker(
+            "destination",
+            payload.destination !== undefined ? payload.destination : null,
+          );
           setRoute(payload.route !== undefined ? payload.route : []);
         });
         return;
       } catch (e) {}
     }
     if (payload.origin !== undefined) upsertMarker("origin", payload.origin);
-    if (payload.destination !== undefined) upsertMarker("destination", payload.destination);
+    if (payload.destination !== undefined)
+      upsertMarker("destination", payload.destination);
     if (payload.route !== undefined) setRoute(payload.route);
     if (payload.fit === true) {
       fitBounds(payload.origin, payload.destination, payload.route);
@@ -300,11 +335,16 @@
     else if (t === "update") update(payload);
     else if (t === "dispose") dispose();
     else if (t === "setToken") {
-      if (typeof payload.asset_token === "string") assetToken = payload.asset_token;
+      if (typeof payload.asset_token === "string")
+        assetToken = payload.asset_token;
     }
   }
 
   function dispose() {
+    if (resizeHandler) {
+      window.removeEventListener("resize", resizeHandler);
+      resizeHandler = null;
+    }
     if (map) {
       try {
         if (onMoveHandler) map.off("move", onMoveHandler);

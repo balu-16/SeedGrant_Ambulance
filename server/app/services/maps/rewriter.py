@@ -94,12 +94,19 @@ def filter_missing_source_layers(style: dict, available: dict) -> dict:
     set of vector_layer ids actually present. Layers without a
     source-layer (background/raster/geojson) always pass.
     """
-    if not isinstance(style, dict) or not available:
+    if not isinstance(style, dict):
         return style
     layers = style.get("layers")
     if not isinstance(layers, list):
         return style
     out = copy.deepcopy(style)
+    # Drop the vectordata SOURCE too, unconditionally: MapLibre fetches a
+    # source's TileJSON on add even with no layers left (VectorTileSource
+    # .onAdd -> load), and a failure there feeds the client's error/retry
+    # path for a layer nobody needs (see loop comment below).
+    sources = out.get("sources")
+    if isinstance(sources, dict):
+        sources.pop("vectordata", None)
     kept = []
     for lay in layers:
         if not isinstance(lay, dict):
