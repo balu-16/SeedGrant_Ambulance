@@ -52,28 +52,92 @@ function parseTokens(raw: string): BackendTokens | null {
   }
 }
 
+/** Persistence deps for the pure helpers below (unit-tested branch logic). */
+export interface TokenPersistDeps {
+  writeSecure: ((raw: string) => Promise<void>) | null;
+  writeFallback: (raw: string) => Promise<void>;
+  removePlaintext: () => Promise<void>;
+}
+
+export interface TokenLoadDeps {
+  getSecure: () => Promise<string | null>;
+  readPlaintext: () => Promise<string | null>;
+  writeSecure: (raw: string) => Promise<void>;
+  removePlaintext: () => Promise<void>;
+}
+
+/**
+ * Persist tokens: SecureStore first, AsyncStorage fallback on ANY
+ * SecureStore failure (a broken keystore must never block sign-in —
+ * runtime-verified on device). Plaintext copy is removed only after a
+ * successful SecureStore write.
+ */
+export async function persistTokens(
+  raw: string,
+  deps: TokenPersistDeps,
+): Promise<void> {
+  if (deps.writeSecure) {
+    try {
+      await deps.writeSecure(raw);
+      await deps.removePlaintext().catch(() => undefined);
+      return;
+    } catch {
+      // Fall through to the AsyncStorage fallback below.
+    }
+  }
+  await deps.writeFallback(raw);
+}
+
+/**
+ * Load tokens: SecureStore first; on miss/throw consult the plaintext
+ * fallback. A legacy fallback copy is migrated into SecureStore and
+ * removed ONLY when that write succeeds — if SecureStore keeps failing
+ * the plaintext copy stays and its tokens are still returned (the
+ * session must survive a persistently broken keystore).
+ */
+export async function loadTokens(
+  deps: TokenLoadDeps,
+): Promise<BackendTokens | null> {
+  let raw: string | null = null;
+  try {
+    raw = await deps.getSecure();
+  } catch {
+    raw = null;
+  }
+  if (raw) return parseTokens(raw);
+  let legacy: string | null = null;
+  try {
+    legacy = await deps.readPlaintext();
+  } catch {
+    return null;
+  }
+  if (!legacy) return null;
+  const tokens = parseTokens(legacy);
+  if (!tokens) return null;
+  try {
+    await deps.writeSecure(legacy);
+    await deps.removePlaintext().catch(() => undefined);
+  } catch {
+    // Keep the plaintext copy; tokens are still returned above.
+  }
+  return tokens;
+}
+
 export async function getTokens(): Promise<BackendTokens | null> {
   try {
     const store = await getSecureStore();
     if (!store) {
-      // Web (or native fallback if the module is unavailable).
       const raw = await AsyncStorage.getItem(TOKENS_KEY);
       return raw ? parseTokens(raw) : null;
     }
-    const raw = await store.getItemAsync(TOKENS_KEY);
-    if (raw) return parseTokens(raw);
-    // One-time migration: tokens written as plaintext by older app versions
-    // move into the Keychain/Keystore and their plaintext copy is removed.
-    const legacy = await AsyncStorage.getItem(TOKENS_KEY);
-    if (legacy) {
-      const tokens = parseTokens(legacy);
-      await AsyncStorage.removeItem(TOKENS_KEY).catch(() => undefined);
-      if (tokens) {
-        await store.setItemAsync(TOKENS_KEY, legacy);
-        return tokens;
-      }
-    }
-    return null;
+    return await loadTokens({
+      getSecure: () => store.getItemAsync(TOKENS_KEY),
+      readPlaintext: () => AsyncStorage.getItem(TOKENS_KEY),
+      writeSecure: (raw) => store.setItemAsync(TOKENS_KEY, raw),
+      removePlaintext: async () => {
+        await AsyncStorage.removeItem(TOKENS_KEY);
+      },
+    });
   } catch {
     return null;
   }
@@ -82,20 +146,15 @@ export async function getTokens(): Promise<BackendTokens | null> {
 export async function saveTokens(tokens: BackendTokens): Promise<void> {
   const raw = JSON.stringify(tokens);
   const store = await getSecureStore();
-  if (store) {
-    try {
-      await store.setItemAsync(TOKENS_KEY, raw);
-      // Best effort: drop any plaintext copy left by older app versions.
-      await AsyncStorage.removeItem(TOKENS_KEY).catch(() => undefined);
-      return;
-    } catch {
-      // A keystore failure must never block sign-in: fall through to
-      // AsyncStorage (getTokens migrates that copy back on read).
-      // Runtime-verified on device: POST /auth/login 200, then a
-      // SecureStore throw surfaced as a generic "Login failed".
-    }
-  }
-  await AsyncStorage.setItem(TOKENS_KEY, raw);
+  await persistTokens(raw, {
+    writeSecure: store
+      ? (value) => store.setItemAsync(TOKENS_KEY, value)
+      : null,
+    writeFallback: (value) => AsyncStorage.setItem(TOKENS_KEY, value),
+    removePlaintext: async () => {
+      await AsyncStorage.removeItem(TOKENS_KEY);
+    },
+  });
 }
 
 export async function clearTokens(): Promise<void> {
