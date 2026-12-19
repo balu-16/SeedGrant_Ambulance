@@ -745,20 +745,57 @@ export default function ProfileScreen() {
         />
       </Header>
       <View style={s.banner}>
-        <Avatar size={80} />
-        <View style={{ flex: 1, gap: 3 }}>
-          <Txt style={{ fontSize: 22, lineHeight: 27, fontWeight: "700" }}>
-            {driver.name}
-          </Txt>
-          <Txt style={{ fontSize: 13, lineHeight: 17 }}>Ambulance Driver</Txt>
-          <Txt muted style={{ fontSize: 11, lineHeight: 16 }}>
-            Account ID: {driver.id}
-          </Txt>
-          <Badge label="Verified Driver" />
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 15,
+            flex: 1,
+          }}
+        >
+          <Avatar size={80} />
+          <View style={{ flex: 1, gap: 3 }}>
+            <Txt style={{ fontSize: 22, lineHeight: 27, fontWeight: "700" }}>
+              {driver.name}
+            </Txt>
+            <Txt style={{ fontSize: 13, lineHeight: 17 }}>Ambulance Driver</Txt>
+            <Txt muted style={{ fontSize: 11, lineHeight: 16 }}>
+              Account ID: {driver.id}
+            </Txt>
+            <Badge label="Verified Driver" />
+          </View>
+          <View style={s.bannerArt}>
+            <AmbulanceMark size={50} />
+            <Heartbeat width={60} />
+          </View>
         </View>
-        <View style={s.bannerArt}>
-          <AmbulanceMark size={50} />
-          <Heartbeat width={60} />
+        <View style={{ gap: 4, marginTop: 12 }}>
+          <Row>
+            <Icon
+              name="circle"
+              size={14}
+              color={driver.onDuty ? c.green : c.muted}
+            />
+            <Txt muted style={{ flex: 1, fontSize: 11 }}>
+              Emergency Duty Status
+            </Txt>
+            <Switch
+              accessibilityLabel="On duty"
+              value={driver.onDuty}
+              onValueChange={(onDuty) =>
+                dispatch({ type: "driver", patch: { onDuty } })
+              }
+              trackColor={{ true: c.green }}
+            />
+            <Badge
+              label={driver.onDuty ? "On Duty" : "Off Duty"}
+              tone={driver.onDuty ? "green" : "muted"}
+            />
+          </Row>
+          <Txt muted style={{ fontSize: 11 }}>
+            Duty status shown here is a device preference — your actual
+            assignment is managed by your administrator.
+          </Txt>
         </View>
       </View>
       <BackendAccount />
@@ -785,32 +822,6 @@ export default function ProfileScreen() {
           label="Assigned Region"
           value={driver.region}
         />
-        <Row>
-          <Icon
-            name="circle"
-            size={14}
-            color={driver.onDuty ? c.green : c.muted}
-          />
-          <Txt muted style={{ flex: 1, fontSize: 11 }}>
-            Emergency Duty Status
-          </Txt>
-          <Switch
-            accessibilityLabel="On duty"
-            value={driver.onDuty}
-            onValueChange={(onDuty) =>
-              dispatch({ type: "driver", patch: { onDuty } })
-            }
-            trackColor={{ true: c.green }}
-          />
-          <Badge
-            label={driver.onDuty ? "On Duty" : "Off Duty"}
-            tone={driver.onDuty ? "green" : "muted"}
-          />
-        </Row>
-        <Txt muted style={{ fontSize: 11 }}>
-          Duty status shown here is a device preference — your actual assignment
-          is managed by your administrator.
-        </Txt>
       </Card>
       <Card style={{ gap: 8, padding: 12 }}>
         <SectionTitle
@@ -1076,8 +1087,7 @@ export default function ProfileScreen() {
 }
 const s = StyleSheet.create({
   banner: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: "column",
     gap: 15,
     backgroundColor: "#E6F1FF",
     borderRadius: 16,

@@ -10,6 +10,8 @@
 
 import * as Location from "expo-location";
 
+import { saveLastKnownFix } from "./last-known-location";
+
 export interface GpsFix {
   latitude: number;
   longitude: number;
@@ -54,7 +56,7 @@ export async function getCurrentFixOnce(): Promise<GpsFix | null> {
     const pos = await Location.getCurrentPositionAsync({
       accuracy: Location.Accuracy.High,
     });
-    return {
+    const fix: GpsFix = {
       latitude: pos.coords.latitude,
       longitude: pos.coords.longitude,
       accuracy: pos.coords.accuracy ?? null,
@@ -62,6 +64,8 @@ export async function getCurrentFixOnce(): Promise<GpsFix | null> {
       heading: pos.coords.heading ?? null,
       timestamp: pos.timestamp,
     };
+    void saveLastKnownFix(fix);
+    return fix;
   } catch {
     return null;
   }
@@ -103,6 +107,7 @@ export async function watchGps(
           heading: pos.coords.heading ?? null,
           timestamp: pos.timestamp,
         };
+        void saveLastKnownFix(latest);
         onFix(latest);
       },
     );

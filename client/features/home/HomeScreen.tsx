@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Image,
+  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -8,6 +9,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { useRouter } from "expo-router";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import * as Linking from "expo-linking";
 import * as Location from "expo-location";
@@ -34,6 +36,11 @@ import {
 import { colors as c, images } from "@/constants/theme";
 import { useApp } from "@/hooks/useApp";
 import { isBackendLinked } from "@/services/api";
+import {
+  formatFixAge,
+  getLastKnownFix,
+  type LastKnownFix,
+} from "@/services/last-known-location";
 import { listContacts } from "@/services/contacts";
 import {
   backendCurrent,
@@ -132,6 +139,7 @@ function StatusCard({
             {label}
           </Txt>
           <Txt
+            numberOfLines={2}
             style={{
               fontSize: 12,
               lineHeight: 17,
@@ -141,7 +149,11 @@ function StatusCard({
           >
             {value}
           </Txt>
-          <Txt muted style={{ fontSize: 10, lineHeight: 15, marginTop: 3 }}>
+          <Txt
+            muted
+            numberOfLines={2}
+            style={{ fontSize: 10, lineHeight: 15, marginTop: 3 }}
+          >
             {detail}
           </Txt>
         </View>
@@ -153,7 +165,7 @@ function StatusCard({
 export default function HomeScreen() {
   const { state, dispatch } = useApp();
   const router = useRouter();
-  const { width, fontScale } = useWindowDimensions();
+  const { width, height: windowHeight, fontScale } = useWindowDimensions();
   const active = state.active;
   const location = active?.location ?? EMPTY_LOCATION;
   const [dialog, setDialog] = useState<
@@ -167,6 +179,7 @@ export default function HomeScreen() {
     | "patient"
     | "hospital"
     | "notify"
+    | "mapFull"
     | null
   >(null);
   const [startError, setStartError] = useState("");
@@ -296,9 +309,11 @@ export default function HomeScreen() {
   // settings / retry — the emergency itself never dead-ends on it.
   const [gpsDenied, setGpsDenied] = useState(false);
   const [idleFix, setIdleFix] = useState<GpsFix | null>(null);
+  const [lastKnownFix, setLastKnownFix] = useState<LastKnownFix | null>(null);
   const loadIdleFix = useCallback(async () => {
     const fix = await getCurrentFixOnce();
     setIdleFix(fix);
+    if (fix) setLastKnownFix({ ...fix, savedAt: Date.now() });
     setGpsDenied(fix === null && !(await hasGpsPermission()));
     return fix;
   }, []);
@@ -308,9 +323,13 @@ export default function HomeScreen() {
     if (active) return;
     let cancelled = false;
     void (async () => {
-      const fix = await getCurrentFixOnce();
+      const [fix, last] = await Promise.all([
+        getCurrentFixOnce(),
+        getLastKnownFix(),
+      ]);
       if (cancelled) return;
       setIdleFix(fix);
+      if (last) setLastKnownFix(last);
       if (!fix) setGpsDenied(!(await hasGpsPermission()));
     })();
     return () => {
@@ -644,7 +663,13 @@ export default function HomeScreen() {
             latitude: active.location.latitude,
             longitude: active.location.longitude,
           }
-        : null;
+        : lastKnownFix
+          ? // Display/centering fallback only — routing below stays live-only.
+            {
+              latitude: lastKnownFix.latitude,
+              longitude: lastKnownFix.longitude,
+            }
+          : null;
   // Ola route/ETA via driver API — computed once in Home and shared with
   // the card and the route sheet. Uses a fresh usable GPS fix only.
   const routeOrigin: LatLon | null =
@@ -740,6 +765,15 @@ export default function HomeScreen() {
       : "";
     const url = `https://www.openstreetmap.org/directions?from=${origin?.latitude ?? ""}%2C${origin?.longitude ?? ""}${to}`;
     void Linking.openURL(url);
+  };
+  // Full-screen map overflow: open the current point in OpenStreetMap in
+  // the device browser (map expansion itself stays inside the app).
+  const openInOsm = () => {
+    const p = origin ?? destination;
+    if (!p) return;
+    void Linking.openURL(
+      `https://www.openstreetmap.org/?mlat=${p.latitude}&mlon=${p.longitude}#map=17/${p.latitude}/${p.longitude}`,
+    );
   };
   // Offer to notify the saved emergency contacts once per session (never on
   // web — SMS is unavailable there). Fetches lazily; silently skipped when
@@ -1099,19 +1133,23 @@ export default function HomeScreen() {
               ? location.area
               : idleFix
                 ? "Live GPS fix"
-                : gpsDenied
-                  ? "Location is off"
-                  : "Waiting for GPS"
+                : lastKnownFix
+                  ? "Last known location"
+                  : gpsDenied
+                    ? "Location is off"
+                    : "Waiting for GPS"
           }
           detail={
             !active && idleFix
               ? `±${Math.round(idleFix.accuracy ?? 0)}m accuracy`
-              : location.road ||
-                (liveFresh?.accuracy != null
-                  ? `±${Math.round(liveFresh.accuracy)}m accuracy`
-                  : gpsDenied
-                    ? "Turn on location to show your position"
-                    : "Waiting for a fix")
+              : !active && lastKnownFix
+                ? `${lastKnownFix.latitude.toFixed(4)}, ${lastKnownFix.longitude.toFixed(4)} · ${formatFixAge(lastKnownFix.savedAt, now)}`
+                : location.road ||
+                  (liveFresh?.accuracy != null
+                    ? `±${Math.round(liveFresh.accuracy)}m accuracy`
+                    : gpsDenied
+                      ? "Turn on location to show your position"
+                      : "Waiting for a fix")
           }
           onPress={() => setDialog("route")}
         />
@@ -1301,7 +1339,7 @@ export default function HomeScreen() {
         </Txt>
       </Row>
       <Sheet
-        visible={!!dialog}
+        visible={!!dialog && dialog !== "mapFull"}
         title={
           dialog === "route"
             ? "Route to Hospital"
@@ -1354,20 +1392,36 @@ export default function HomeScreen() {
             ) : null}
             <Card>
               <Txt>
-                {location.area} · {location.road}
+                {liveFix || active
+                  ? `${location.area} · ${location.road}`
+                  : lastKnownFix
+                    ? "Last known location"
+                    : "Location unknown"}
               </Txt>
-              <Txt muted>
-                {location.latitude.toFixed(4)}, {location.longitude.toFixed(4)}
-                {liveFresh?.accuracy != null
-                  ? ` · ±${Math.round(liveFresh.accuracy)}m`
-                  : ""}
-                {liveFresh?.speed != null
-                  ? ` · ${liveFresh.speed.toFixed(1)} m/s`
-                  : ""}
-                {liveFix
-                  ? ` · ${Math.round((now - liveFix.at) / 1000)}s ago`
-                  : ""}
-              </Txt>
+              {liveFix ? (
+                <Txt muted>
+                  {location.latitude.toFixed(4)},{" "}
+                  {location.longitude.toFixed(4)}
+                  {liveFresh?.accuracy != null
+                    ? ` · ±${Math.round(liveFresh.accuracy)}m`
+                    : ""}
+                  {liveFresh?.speed != null
+                    ? ` · ${liveFresh.speed.toFixed(1)} m/s`
+                    : ""}
+                  {` · ${Math.round((now - liveFix.at) / 1000)}s ago`}
+                </Txt>
+              ) : lastKnownFix ? (
+                <Txt muted>
+                  {lastKnownFix.latitude.toFixed(4)},{" "}
+                  {lastKnownFix.longitude.toFixed(4)}
+                  {lastKnownFix.accuracy != null
+                    ? ` · ±${Math.round(lastKnownFix.accuracy)}m`
+                    : ""}
+                  {` · last known ${formatFixAge(lastKnownFix.savedAt, now)}`}
+                </Txt>
+              ) : (
+                <Txt muted>No location recorded yet</Txt>
+              )}
               <Txt style={{ marginTop: 10 }}>
                 Next:{" "}
                 {nearest
@@ -1398,12 +1452,14 @@ export default function HomeScreen() {
             <Txt muted>
               {gpsMode === "live"
                 ? "Live GPS + Ola route. No data is fabricated."
-                : "Waiting for GPS — showing last known position."}
+                : liveFix || lastKnownFix
+                  ? "Showing last known location."
+                  : "Waiting for GPS — no location recorded yet."}
             </Txt>
             <Button
-              title="Open in Maps"
+              title="Open Full Screen"
               tone="quiet"
-              onPress={openExternalNav}
+              onPress={() => setDialog("mapFull")}
             />
             <Button
               title="Change Hospital"
@@ -1668,6 +1724,62 @@ export default function HomeScreen() {
           </>
         )}
       </Sheet>
+      <Modal
+        visible={dialog === "mapFull"}
+        animationType="slide"
+        onRequestClose={() => setDialog(null)}
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: "#FFFFFF" }}>
+          <Row
+            style={{
+              paddingHorizontal: 8,
+              paddingVertical: 6,
+              alignItems: "center",
+            }}
+          >
+            <IconButton
+              icon="close"
+              label="Close full-screen map"
+              onPress={() => setDialog(null)}
+            />
+            <Txt
+              style={{
+                flex: 1,
+                fontSize: 16,
+                fontWeight: "700",
+                textAlign: "center",
+              }}
+            >
+              Route to Hospital
+            </Txt>
+            <IconButton
+              icon="open-in-new"
+              label="Open in OpenStreetMap"
+              onPress={openInOsm}
+            />
+          </Row>
+          <LiveRouteMap
+            origin={origin}
+            destination={destination}
+            route={route?.polyline}
+            height={Math.max(320, windowHeight - 120)}
+            active={!!active}
+            destinationKey={destinationKey}
+          />
+          <View style={{ paddingHorizontal: 16, paddingVertical: 12, gap: 4 }}>
+            <Txt style={{ fontSize: 17, fontWeight: "700" }}>
+              {effectiveHospitalName || "No hospital selected"}
+            </Txt>
+            <Txt muted>
+              {active && route
+                ? `Estimated ${formatDistance(route.distanceM)} · ETA ${formatEta(route.durationS)}`
+                : active
+                  ? "Route unavailable — GPS and emergency controls remain usable."
+                  : "Start an emergency to see the live route and ETA."}
+            </Txt>
+          </View>
+        </SafeAreaView>
+      </Modal>
     </Page>
   );
 }
@@ -1758,7 +1870,7 @@ const s = StyleSheet.create({
     alignItems: "center",
     padding: 11,
     gap: 8,
-    minHeight: 98,
+    height: 112,
   },
   routeCard: { padding: 0, overflow: "hidden", flexDirection: "row", gap: 4 },
   mapEta: {

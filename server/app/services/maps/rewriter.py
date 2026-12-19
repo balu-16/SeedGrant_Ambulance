@@ -107,6 +107,12 @@ def filter_missing_source_layers(style: dict, available: dict) -> dict:
             continue
         src = lay.get("source")
         sl = lay.get("source-layer")
+        # The vectordata source only carries the hypercharger POI layer,
+        # and its tile endpoint intermittently 503s — one failed source
+        # aborts the entire MapLibre style load (runtime-verified on
+        # device + Expo web). Dropping the layer beats losing the map.
+        if src == "vectordata":
+            continue
         avail = available.get(src) if src else None
         if avail is not None and sl is not None and sl not in avail:
             continue

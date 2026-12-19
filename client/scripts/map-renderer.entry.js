@@ -218,7 +218,25 @@
       return;
     }
 
+    // The Leaflet container can still be sizing when the GL map is
+    // created (full-screen modal mounts map before layout settles);
+    // without a post-layout resize the canvas stays clipped to a strip
+    // at the container bottom. Runtime-verified on Expo web full-screen.
+    var resizeMap = function () {
+      try {
+        if (map) map.resize();
+      } catch (e) {}
+    };
+    if (window.requestAnimationFrame) {
+      window.requestAnimationFrame(function () {
+        window.requestAnimationFrame(resizeMap);
+      });
+    }
+    window.addEventListener("resize", resizeMap);
+    setTimeout(resizeMap, 350);
+
     map.on("load", function () {
+      resizeMap();
       ready = true;
       upsertMarker("origin", origin);
       upsertMarker("destination", destination);

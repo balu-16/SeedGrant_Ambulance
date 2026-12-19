@@ -456,7 +456,9 @@ def test_filter_missing_source_layers_and_data_tilejson_patterns():
         "street": {"street"},
     }
     out = filter_missing_source_layers(style, available)
-    assert [layer["id"] for layer in out["layers"]] == ["background", "water", "hyper", "street"]
+    # vectordata layers are dropped wholesale (hypercharger POI only;
+    # its tile endpoint 503s intermittently and aborts the whole style)
+    assert [layer["id"] for layer in out["layers"]] == ["background", "water", "street"]
     # original untouched
     assert len(style["layers"]) == 6
     # data TileJSON + data tiles + v1 fonts paths validate (live style shapes)
