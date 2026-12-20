@@ -100,7 +100,7 @@ export function PoliceAnalyticsPage() {
     ? overview.junctions
         .filter((row) => junctionIds.length === 0 || junctionIds.includes(row.junction_id))
         .map((row) => ({
-          label: nameByJunction.get(row.junction_id) ?? row.junction_id,
+          label: nameByJunction.get(row.junction_id) ?? "Junction",
           value: row.emergencies,
           color: "var(--blue)",
         }))

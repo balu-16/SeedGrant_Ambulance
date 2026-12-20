@@ -260,21 +260,18 @@ async def update_profile(
     body: ProfileIn, db=Depends(get_db), user=Depends(require_role("DRIVER"))
 ):
     p = await _get_or_create_profile(db, user)
-    if "hospital_id" in body.model_fields_set:
-        if body.hospital_id is None:
-            p.hospital_id = None
-        else:
-            from app.models.hospital import Hospital
+    if "hospital_id" in body.model_fields_set and body.hospital_id is not None:
+        from app.models.hospital import Hospital
 
-            h = (
-                await db.execute(
-                    select(Hospital).where(Hospital.id == body.hospital_id)
-                )
-            ).scalar_one_or_none()
-            if h is None:
-                raise NotFound("Hospital not found")
-            p.hospital_id = h.id
-            body.hospital = h.name
+        h = (
+            await db.execute(
+                select(Hospital).where(Hospital.id == body.hospital_id)
+            )
+        ).scalar_one_or_none()
+        if h is None:
+            raise NotFound("Hospital not found")
+        p.hospital_id = h.id
+        body.hospital = h.name
     elif body.hospital and body.hospital.strip():
         # Legacy name-only clients: keep id in sync by normalized match.
         from app.models.hospital import Hospital
@@ -289,6 +286,9 @@ async def update_profile(
         p.hospital_id = h.id if h else None
         if h:
             body.hospital = h.name
+    elif "hospital_id" in body.model_fields_set:
+        # Explicit clear with no hospital name to resolve.
+        p.hospital_id = None
     p.name = body.name
     p.phone = body.phone
     p.region = body.region

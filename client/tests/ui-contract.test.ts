@@ -27,6 +27,29 @@ test("profile payload is full-object: partial patch never wipes fields", () => {
   });
   // Explicit empty string in the patch is respected (deliberate clear).
   assert.equal(buildProfilePayload(current, { region: "" }).region, "");
+  // hospital_id tri-state: unchanged name keeps the id, typed new name
+  // clears it (server re-resolves by normalized name), explicit id wins.
+  const withId = { ...current, hospital_id: "h-9" };
+  assert.equal(
+    buildProfilePayload(withId, { phone: "+91 92222 22222" }).hospital_id,
+    "h-9",
+  );
+  assert.equal(
+    buildProfilePayload(withId, { hospital: "City Hospital" }).hospital_id,
+    "h-9",
+  );
+  assert.equal(
+    buildProfilePayload(withId, { hospital: "Other Hospital" }).hospital_id,
+    null,
+  );
+  assert.equal(
+    buildProfilePayload(withId, { hospital_id: null }).hospital_id,
+    null,
+  );
+  assert.equal(
+    buildProfilePayload(withId, { hospital_id: "h-2" }).hospital_id,
+    "h-2",
+  );
 });
 
 test("contract #1 synthetic ack/override map to plain driver events", () => {

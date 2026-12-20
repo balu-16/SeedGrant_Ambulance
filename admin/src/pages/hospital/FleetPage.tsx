@@ -52,7 +52,7 @@ export function HospitalFleetPage() {
   });
 
   const driverById = new Map(
-    (drivers.data ?? []).map((d) => [d.driver_id, d.email ?? d.driver_id]),
+    (drivers.data ?? []).map((d) => [d.driver_id, d.email ?? "Driver"]),
   );
 
   const invalidate = () => {
@@ -159,7 +159,7 @@ export function HospitalFleetPage() {
               key: "driver",
               header: "Driver",
               render: (a) =>
-                a.driver_id ? (driverById.get(a.driver_id) ?? a.driver_id) : "—",
+                a.driver_id ? (driverById.get(a.driver_id) ?? "—") : "—",
             },
             {
               key: "actions",
@@ -259,7 +259,7 @@ export function HospitalFleetPage() {
                   { value: "", label: "— No driver —" },
                   ...(drivers.data ?? []).map((d) => ({
                     value: d.driver_id,
-                    label: `${d.email ?? d.driver_id}${
+                    label: `${d.email ?? "Driver"}${
                       d.vehicle_no ? ` (on ${d.vehicle_no})` : ""
                     }`,
                   })),

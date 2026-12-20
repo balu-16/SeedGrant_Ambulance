@@ -1,7 +1,6 @@
 /**
  * POLICE Command Log (plan §4.3) — every command for the officer's junctions
- * with junction/status filters and result limit; correlation ids render
- * truncated in monospace with the full id on hover. Polls every 10s so
+ * with junction/status filters and result limit. Polls every 10s so
  * PENDING → SENT → ACKNOWLEDGED transitions appear live.
  */
 
@@ -34,21 +33,6 @@ const LIMIT_OPTIONS = [
   { value: "100", label: "100 results" },
   { value: "200", label: "200 results" },
 ];
-
-function Correlation({ value }: { value: string }) {
-  const short = value.length > 10 ? `${value.slice(0, 10)}…` : value;
-  return (
-    <code
-      title={value}
-      style={{
-        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-        fontSize: 12,
-      }}
-    >
-      {short}
-    </code>
-  );
-}
 
 export function PoliceCommandLogPage() {
   const { user } = useAuth();
@@ -161,7 +145,7 @@ export function PoliceCommandLogPage() {
               {
                 key: "junction",
                 header: "Junction",
-                render: (row) => nameByJunction.get(row.junction_id) ?? row.junction_id,
+                render: (row) => nameByJunction.get(row.junction_id) ?? "Junction",
               },
               {
                 key: "attempt",
@@ -176,22 +160,16 @@ export function PoliceCommandLogPage() {
                 render: (row) => fmtDateTime(row.expires_at),
               },
               {
-                key: "ack_at",
+                key: "ack",
                 header: "Device ack",
                 render: (row) => fmtDateTime(row.ack_at),
-              },
-              {
-                key: "correlation_id",
-                header: "Correlation",
-                render: (row) => <Correlation value={row.correlation_id} />,
               },
             ]}
           />
           <Txt muted>
             "Device ack" is the moment the junction controller acknowledged
             receipt of the command — it does not confirm that the signal
-            itself changed. Attempts are 1-based; retries issue a new attempt
-            with a fresh correlation id.
+            itself changed. Attempts are 1-based; retries issue a new attempt.
           </Txt>
         </>
       )}

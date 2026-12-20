@@ -273,9 +273,9 @@ function PortalStartEmergency({
 
   const mutation = useMutation({
     mutationFn: (id: string) => startEmergencyFromPortal(id),
-    onSuccess: (r) => {
+    onSuccess: () => {
       setStarted(
-        `Emergency started for the selected ambulance (session ${r.session_id.slice(0, 8)}…). The assigned driver has been notified; live positions appear once the driver app or simulator reports GPS.`,
+        `Emergency started for the selected ambulance. The assigned driver has been notified; live positions appear once the driver app or simulator reports GPS.`,
       );
       void queryClient.invalidateQueries({ queryKey: ["admin", "live"] });
     },

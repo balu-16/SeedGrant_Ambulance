@@ -359,12 +359,19 @@ export async function apiUpdateProfile(
   // caller's known current profile (or fetch it), apply the patch, and send
   // the FULL object. Callers without a current snapshot trigger a GET first.
   const base: BackendProfile = current ?? (await apiGetProfile());
+  const hospitalChanged =
+    patch.hospital !== undefined && patch.hospital !== (base.hospital ?? "");
   const body: BackendProfile = {
     name: patch.name ?? base.name ?? "",
     phone: patch.phone ?? base.phone ?? "",
     region: patch.region ?? base.region ?? "",
     hospital: patch.hospital ?? base.hospital ?? "",
-    hospital_id: patch.hospital_id ?? base.hospital_id ?? null,
+    hospital_id:
+      "hospital_id" in patch
+        ? (patch.hospital_id ?? null)
+        : hospitalChanged
+          ? null
+          : (base.hospital_id ?? null),
     control_center: patch.control_center ?? base.control_center ?? "",
   };
   return request<BackendProfile>("/auth/profile", {
@@ -381,12 +388,19 @@ export function buildProfilePayload(
   current: BackendProfile,
   patch: Partial<BackendProfile>,
 ): BackendProfile {
+  const hospitalChanged =
+    patch.hospital !== undefined && patch.hospital !== (current.hospital ?? "");
   return {
     name: patch.name ?? current.name ?? "",
     phone: patch.phone ?? current.phone ?? "",
     region: patch.region ?? current.region ?? "",
     hospital: patch.hospital ?? current.hospital ?? "",
-    hospital_id: patch.hospital_id ?? current.hospital_id ?? null,
+    hospital_id:
+      "hospital_id" in patch
+        ? (patch.hospital_id ?? null)
+        : hospitalChanged
+          ? null
+          : (current.hospital_id ?? null),
     control_center: patch.control_center ?? current.control_center ?? "",
   };
 }

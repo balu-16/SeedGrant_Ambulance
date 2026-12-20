@@ -57,7 +57,7 @@ export function FleetPage() {
     (hospitals.data ?? []).map((h) => [h.id, h.name]),
   );
   const driverEmails = new Map(
-    (drivers.data ?? []).map((d) => [d.driver_id, d.email ?? d.driver_id]),
+    (drivers.data ?? []).map((d) => [d.driver_id, d.email ?? "Driver"]),
   );
 
   const columns: TableColumn<Ambulance>[] = [
@@ -251,7 +251,7 @@ function FleetForm({
         </option>
         {(drivers.data ?? []).map((d) => (
           <option key={d.driver_id} value={d.driver_id}>
-            {d.email ?? d.driver_id}
+            {d.email ?? "Driver"}
           </option>
         ))}
       </SelectField>

@@ -214,7 +214,7 @@ export function DevicesPage() {
           <TelemetryList
             junctionId={selected.junction_id}
             junctionLabel={
-              junctionNames.get(selected.junction_id) ?? selected.junction_id
+              junctionNames.get(selected.junction_id) ?? "Junction"
             }
           />
         )}

@@ -175,7 +175,7 @@ export function PoliceJunctionLivePage() {
             title: `${result.action} — ${result.message || result.command?.type || "no command issued"}`,
             meta:
               result.command
-                ? `attempt ${result.command.attempt} · ${result.command.status} · correlation ${result.command.correlation_id}`
+                ? `attempt ${result.command.attempt} · ${result.command.status}`
                 : "no command was issued for this action",
             delivery: result.delivery?.status ?? null,
             release: result.release

@@ -1512,7 +1512,7 @@ export default function HomeScreen() {
             <Txt>{state.ambulance.controlCenter}</Txt>
             <Txt muted>
               {backendDriving
-                ? `Session ${backendSessionId} · ${gpsMode === "live" ? `accuracy ±${Math.round(liveFresh?.accuracy ?? 0)}m` : "waiting for fix"}${lastLatencyMs != null ? ` · ${lastLatencyMs}ms` : ""}${queuedCount > 0 ? ` · ${queuedCount} queued` : ""}${backendError ? " · retrying" : ""}`
+                ? `${gpsMode === "live" ? `accuracy ±${Math.round(liveFresh?.accuracy ?? 0)}m` : "waiting for fix"}${lastLatencyMs != null ? ` · ${lastLatencyMs}ms` : ""}${queuedCount > 0 ? ` · ${queuedCount} queued` : ""}${backendError ? " · retrying" : ""}`
                 : active
                   ? "Backend not linked — fixes stay on this device and no priority is requested."
                   : "Live tracking starts when you activate an emergency."}

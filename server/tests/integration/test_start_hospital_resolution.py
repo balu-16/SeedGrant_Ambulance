@@ -99,3 +99,28 @@ async def test_start_unknown_hospital_id_is_404(client, admin, driver):
     amb = await _make_ambulance(client, admin, driver, assigned["id"])
     r = await _start(client, driver, amb, hospital_id=str(uuid.uuid4()))
     assert r.status_code == 404, r.text
+
+
+@pytest.mark.asyncio
+async def test_profile_patch_typed_name_with_null_id_resolves_canonical(
+    client, admin, driver
+):
+    """Free-text hospital edit (id cleared by the client tri-state) must
+    resolve by normalized name on the server — never silently revert."""
+    rainbow = await make_hospital(client, admin, "Rainbow Hospital")
+    r = await client.patch(
+        "/api/v1/auth/profile",
+        json={
+            "name": "",
+            "phone": "",
+            "region": "",
+            "hospital": "  rainbow hospital ",
+            "hospital_id": None,
+            "control_center": "",
+        },
+        headers=driver["headers"],
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["hospital"] == "Rainbow Hospital"
+    assert data["hospital_id"] == rainbow["id"]

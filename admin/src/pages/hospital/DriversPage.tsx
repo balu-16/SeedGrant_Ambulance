@@ -50,7 +50,7 @@ export function HospitalDriversPage() {
               key: "email",
               header: "Driver",
               render: (d) => (
-                <Txt style={{ fontWeight: 600 }}>{d.email ?? d.driver_id}</Txt>
+                <Txt style={{ fontWeight: 600 }}>{d.email ?? "—"}</Txt>
               ),
             },
             {

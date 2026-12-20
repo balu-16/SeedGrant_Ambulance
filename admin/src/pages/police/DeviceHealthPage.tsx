@@ -105,7 +105,7 @@ export function PoliceDeviceHealthPage() {
                   }}
                 >
                   <Txt style={{ fontWeight: 700, fontSize: 16 }}>
-                    {nameByJunction.get(device.junction_id) ?? device.junction_id}
+                    {nameByJunction.get(device.junction_id) ?? "Junction"}
                   </Txt>
                   <Badge
                     label={device.online ? "ONLINE" : "OFFLINE"}
@@ -128,7 +128,7 @@ export function PoliceDeviceHealthPage() {
         open={active !== null}
         title={
           active
-            ? `Telemetry — ${nameByJunction.get(active.junction_id) ?? active.junction_id}`
+            ? `Telemetry — ${nameByJunction.get(active.junction_id) ?? "Junction"}`
             : "Telemetry"
         }
         onClose={() => setSelected(null)}

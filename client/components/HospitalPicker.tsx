@@ -61,9 +61,6 @@ export function HospitalPicker({
       {notFound ? (
         <Txt style={s.notFound}>{HOSPITAL_NOT_FOUND_MESSAGE}</Txt>
       ) : null}
-      {suggestions.length === 0 && query.trim() ? (
-        <Txt muted>No matches yet — press Search to confirm.</Txt>
-      ) : null}
       {suggestions.map((h) => (
         <Button
           key={h.id}
