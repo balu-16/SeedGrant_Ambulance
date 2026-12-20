@@ -16,6 +16,7 @@ import * as Location from "expo-location";
 import * as SMS from "expo-sms";
 import { AmbulanceMark, Heartbeat } from "@/components/Artwork";
 import { LiveRouteMap } from "@/components/LiveRouteMap";
+import { HospitalPicker } from "@/components/HospitalPicker";
 import { EventTimeline } from "@/components/EventTimeline";
 import {
   Avatar,
@@ -35,7 +36,7 @@ import {
 } from "@/components/ui";
 import { colors as c, images } from "@/constants/theme";
 import { useApp } from "@/hooks/useApp";
-import { isBackendLinked } from "@/services/api";
+import { apiUpdateProfile, isBackendLinked } from "@/services/api";
 import {
   formatFixAge,
   getLastKnownFix,
@@ -892,11 +893,18 @@ export default function HomeScreen() {
             return;
           }
           try {
+            if (hospitalOptions.length === 0) {
+              try {
+                setHospitalOptions(await backendHospitals());
+              } catch {
+                /* offline — the server resolves the assigned hospital */
+              }
+            }
             const amb = await apiMyAmbulance();
             const s = await backendStart(
               amb.id,
               state.ambulance.hospital,
-              state.ambulance.hospitalId,
+              state.ambulance.hospitalId ?? amb.hospital_id ?? undefined,
             );
             setBackendSessionId(s.session_id);
             setRestoredHospital(
@@ -1585,34 +1593,28 @@ export default function HomeScreen() {
           <>
             {hospitalOptions.length === 0 ? (
               <Txt muted>
-                No hospital list from backend — destination stays free text:{" "}
-                {effectiveHospitalName}
+                Hospital list unavailable right now. Your current destination
+                stays selected: {effectiveHospitalName || "none"}
               </Txt>
             ) : (
-              hospitalOptions.map((h) => (
-                <Button
-                  key={h.id}
-                  title={
-                    state.ambulance.hospitalId === h.id ? `${h.name} ✓` : h.name
-                  }
-                  tone="quiet"
-                  onPress={() => {
-                    // Pick by id: routing/ETA resolve from this registry
-                    // row, not from re-matching the name text later.
-                    dispatch({
-                      type: "ambulance",
-                      patch: { hospital: h.name, hospitalId: h.id },
-                    });
-                    setDialog("route");
-                  }}
-                />
-              ))
+              <HospitalPicker
+                hospitals={hospitalOptions}
+                selectedId={state.ambulance.hospitalId}
+                onPick={(h) => {
+                  // Pick by id: routing/ETA resolve from this registry
+                  // row, not from re-matching the name text later.
+                  dispatch({
+                    type: "ambulance",
+                    patch: { hospital: h.name, hospitalId: h.id },
+                  });
+                  void apiUpdateProfile({
+                    hospital_id: h.id,
+                    hospital: h.name,
+                  }).catch(() => undefined);
+                  setDialog("route");
+                }}
+              />
             )}
-            <Button
-              title="Back"
-              tone="quiet"
-              onPress={() => setDialog("route")}
-            />
           </>
         )}
         {dialog === "patient" && (

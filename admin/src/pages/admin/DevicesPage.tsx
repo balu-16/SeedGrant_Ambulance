@@ -9,7 +9,7 @@ import { useState } from "react";
 import { listDevices, listJunctions, listTelemetry, registerDevice, rotateDeviceKey } from "@/services/portal";
 import type { DeviceStatus } from "@/types/portal";
 import { Badge, Card, ConfirmDialog, Drawer, Empty, PageHeader, Table, Txt, type TableColumn } from "@/components/ui";
-import { fmtAgo, fmtDateTime, shortId } from "@/pages/admin/shared";
+import { fmtAgo, fmtDateTime } from "@/pages/admin/shared";
 import {
   ErrorCard,
   LoadingBlock,
@@ -58,8 +58,11 @@ export function DevicesPage() {
       key: "id",
       header: "Device",
       render: (d) => (
-        <span className="admin-mono" title={d.id} style={{ color: "var(--navy)" }}>
-          {shortId(d.id)}
+        <span>
+          <span style={{ color: "var(--navy)", fontWeight: 600 }}>
+            {junctionNames.get(d.junction_id) ?? "Junction"}
+          </span>
+          <span style={{ display: "block" }}>Signal device</span>
         </span>
       ),
     },
@@ -67,7 +70,7 @@ export function DevicesPage() {
       key: "junction",
       header: "Junction",
       render: (d) =>
-        junctionNames.get(d.junction_id) ?? shortId(d.junction_id),
+        junctionNames.get(d.junction_id) ?? "Junction",
     },
     {
       key: "online",
@@ -222,7 +225,7 @@ export function DevicesPage() {
         title="Rotate API key?"
         body={
           rotateTarget
-            ? `A new API key will be generated for device ${shortId(rotateTarget.id)}. The old key stops working immediately and the device must be reconfigured — it will show as offline until then.`
+            ? `A new API key will be generated for the signal device at ${junctionNames.get(rotateTarget.junction_id) ?? "this junction"}. The old key stops working immediately and the device must be reconfigured — it will show as offline until then.`
             : ""
         }
         confirmLabel="Rotate key"

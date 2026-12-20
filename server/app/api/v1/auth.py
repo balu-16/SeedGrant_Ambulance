@@ -5,7 +5,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.dependencies import get_current_user, get_db, require_role
-from app.core.exceptions import AppError, Conflict, Unauthorized
+from app.core.exceptions import AppError, Conflict, NotFound, Unauthorized
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -186,12 +186,14 @@ async def me(user=Depends(get_current_user), db=Depends(get_db)):
     }
 
 
-def _profile_out(p: DriverProfile) -> dict:
+def _profile_out(p: DriverProfile, hospital_id=None) -> dict:
+    hid = hospital_id if hospital_id is not None else p.hospital_id
     return {
         "name": p.name,
         "phone": p.phone,
         "region": p.region,
         "hospital": p.hospital,
+        "hospital_id": str(hid) if hid else None,
         "control_center": p.control_center,
     }
 
@@ -224,13 +226,33 @@ async def get_profile(db=Depends(get_db), user=Depends(require_role("DRIVER"))):
     p = (
         await db.execute(select(DriverProfile).where(DriverProfile.user_id == user.id))
     ).scalar_one_or_none()
+    # Effective hospital id: the profile's own pick, else the assigned
+    # ambulance's predefined hospital (so clients can resolve routing by
+    # id from the very first load).
+    effective_hid = p.hospital_id if p else None
+    if effective_hid is None:
+        from app.models.user import Ambulance
+
+        amb = (
+            await db.execute(
+                select(Ambulance).where(Ambulance.driver_id == user.id)
+            )
+        ).scalar_one_or_none()
+        effective_hid = amb.hospital_id if amb else None
     if not p:
         # GET must not write (get_db never commits on GET) — return defaults only
         return {
             "success": True,
-            "data": {"name": "", "phone": "", "region": "", "hospital": "", "control_center": ""},
+            "data": {
+                "name": "",
+                "phone": "",
+                "region": "",
+                "hospital": "",
+                "hospital_id": str(effective_hid) if effective_hid else None,
+                "control_center": "",
+            },
         }
-    return {"success": True, "data": _profile_out(p)}
+    return {"success": True, "data": _profile_out(p, effective_hid)}
 
 
 @router.patch("/profile")
@@ -238,6 +260,35 @@ async def update_profile(
     body: ProfileIn, db=Depends(get_db), user=Depends(require_role("DRIVER"))
 ):
     p = await _get_or_create_profile(db, user)
+    if "hospital_id" in body.model_fields_set:
+        if body.hospital_id is None:
+            p.hospital_id = None
+        else:
+            from app.models.hospital import Hospital
+
+            h = (
+                await db.execute(
+                    select(Hospital).where(Hospital.id == body.hospital_id)
+                )
+            ).scalar_one_or_none()
+            if h is None:
+                raise NotFound("Hospital not found")
+            p.hospital_id = h.id
+            body.hospital = h.name
+    elif body.hospital and body.hospital.strip():
+        # Legacy name-only clients: keep id in sync by normalized match.
+        from app.models.hospital import Hospital
+
+        h = (
+            await db.execute(
+                select(Hospital).where(
+                    func.lower(Hospital.name) == body.hospital.strip().lower()
+                )
+            )
+        ).scalar_one_or_none()
+        p.hospital_id = h.id if h else None
+        if h:
+            body.hospital = h.name
     p.name = body.name
     p.phone = body.phone
     p.region = body.region

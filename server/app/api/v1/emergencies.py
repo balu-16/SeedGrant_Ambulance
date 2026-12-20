@@ -10,7 +10,6 @@ from app.core.exceptions import AppError, Conflict, Forbidden, NotFound
 from app.models.device import AuditLog
 from app.models.emergency import EmergencyCommand, GpsPoint
 from app.models.user import User
-from app.repositories.user_repo import get_ambulance
 from app.schemas.common import GpsIn, StartEmergencyIn
 from app.services import emergency_service as emg
 from app.services import gps_service
@@ -43,9 +42,32 @@ def _validate_gps(body: GpsIn) -> datetime:
     return ts
 
 
+async def _session_plate(db, s) -> str:
+    """Vehicle plate for plain-language notify text (never a UUID)."""
+    from app.models.user import Ambulance
+
+    row = (
+        await db.execute(select(Ambulance).where(Ambulance.id == s.ambulance_id))
+    ).scalar_one_or_none()
+    return row.vehicle_no if row and row.vehicle_no else ""
+
+
 @router.post("/start")
 async def start(body: StartEmergencyIn, db=Depends(get_db), user=Depends(get_current_user)):
-    amb = await get_ambulance(db, body.ambulance_id)
+    from app.models.hospital import Hospital
+    from app.models.user import Ambulance
+
+    # One query: ambulance + its predefined hospital (outer join) so the
+    # service can snapshot the assigned destination without an extra
+    # roundtrip on the start path.
+    _res = await db.execute(
+        select(Ambulance, Hospital)
+        .outerjoin(Hospital, Hospital.id == Ambulance.hospital_id)
+        .where(Ambulance.id == body.ambulance_id)
+    )
+    _row = _res.first()
+    _res.close()
+    amb, assigned_hospital = _row if _row else (None, None)
     if not amb:
         raise NotFound("Ambulance not found")
     if not amb.is_active:
@@ -65,7 +87,14 @@ async def start(body: StartEmergencyIn, db=Depends(get_db), user=Depends(get_cur
         # PORTAL roles cannot start emergencies; a driver only on their own
         # assigned ambulance (an unassigned ambulance matches no driver)
         raise Forbidden("Only the assigned driver can start an emergency")
-    s = await emg.start_session(db, amb, user, hospital=body.hospital or None)
+    s = await emg.start_session(
+        db,
+        amb,
+        user,
+        hospital=body.hospital or None,
+        hospital_id=body.hospital_id,
+        assigned_hospital=assigned_hospital,
+    )
     db.add(
         AuditLog(
             actor=str(user.id),
@@ -386,11 +415,12 @@ async def stop(sid: uuid.UUID, db=Depends(get_db), user=Depends(get_current_user
     await db.commit()
     from app.integrations.notify import notify_user
 
+    plate = await _session_plate(db, s)
     await notify_user(
         db,
         s.driver_id,
         "Emergency ended",
-        f"Session {s.id} {s.status.lower()}.",
+        f"Ambulance {plate} emergency ended." if plate else "Your emergency trip has ended.",
         event_key="session_ended",
         session_id=str(s.id),
     )
@@ -424,11 +454,16 @@ async def _terminate_session(sid, db, user, *, status: str, audit_action: str, t
     await db.commit()
     from app.integrations.notify import notify_user
 
+    _words = {"COMPLETED": "ended", "CANCELLED": "cancelled", "TIMED_OUT": "timed out"}
+    _word = _words.get(str(status).upper(), "ended")
+    plate = await _session_plate(db, s)
     await notify_user(
         db,
         s.driver_id,
         title,
-        f"Session {s.id} {status.lower()}.",
+        f"Ambulance {plate} emergency {_word}."
+        if plate
+        else f"Your emergency trip {_word}.",
         event_key="session_ended",
         session_id=str(s.id),
     )

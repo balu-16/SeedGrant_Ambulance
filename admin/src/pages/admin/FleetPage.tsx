@@ -26,7 +26,7 @@ import {
   Txt,
   type TableColumn,
 } from "@/components/ui";
-import { errMsg, shortId } from "@/pages/admin/shared";
+import { errMsg } from "@/pages/admin/shared";
 import {
   CheckRow,
   ErrorCard,
@@ -71,7 +71,7 @@ export function FleetPage() {
       header: "Hospital",
       render: (a) =>
         a.hospital_id
-          ? (hospitalNames.get(a.hospital_id) ?? shortId(a.hospital_id))
+          ? (hospitalNames.get(a.hospital_id) ?? "—")
           : "—",
     },
     {
@@ -79,7 +79,7 @@ export function FleetPage() {
       header: "Driver",
       render: (a) =>
         a.driver_id
-          ? (driverEmails.get(a.driver_id) ?? shortId(a.driver_id))
+          ? (driverEmails.get(a.driver_id) ?? "—")
           : "—",
     },
     {

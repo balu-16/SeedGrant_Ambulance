@@ -9,7 +9,6 @@ import { useState } from "react";
 import { fetchAnalytics, listJunctions } from "@/services/portal";
 import { statusTone } from "@/components/helpers";
 import { PageHeader, Row, StatCard, Card, Txt } from "@/components/ui";
-import { shortId } from "@/pages/admin/shared";
 import { peakHourRows } from "@/pages/shared/format";
 import { BarList, ErrorCard, LoadingBlock, MiniButton } from "@/pages/admin/widgets";
 import "@/pages/admin/admin.css";
@@ -191,7 +190,7 @@ export function AnalyticsPage() {
               </Txt>
               <BarList
                 rows={data.junctions.map((j) => ({
-                  label: junctionNames.get(j.junction_id) ?? shortId(j.junction_id),
+                  label: junctionNames.get(j.junction_id) ?? "Junction",
                   value: j.emergencies,
                   tone: "blue" as const,
                 }))}

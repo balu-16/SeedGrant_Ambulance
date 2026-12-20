@@ -31,7 +31,7 @@ import {
   Timeline,
   Txt,
 } from "@/components/ui";
-import { fmtAgo, fmtDateTime, shortId, timelineTone } from "@/pages/admin/shared";
+import { fmtAgo, fmtDateTime, timelineTone } from "@/pages/admin/shared";
 import { ErrorCard, KVList, LoadingBlock } from "@/pages/admin/widgets";
 import { OlaBasemap } from "@/pages/shared/OlaMap";
 import {
@@ -334,7 +334,6 @@ function SessionDetail({ session }: { session: LiveSession }) {
           entries={[
             ["Driver", session.driver.email],
             ["Ambulance", session.ambulance.vehicle_no],
-            ["Session", shortId(session.id)],
             ["Started", fmtDateTime(session.started_at)],
           ]}
         />
@@ -353,7 +352,7 @@ function SessionDetail({ session }: { session: LiveSession }) {
           <Timeline
             items={session.commands.map((c) => ({
               title: `${c.type} · ${c.approach || "all approaches"}`,
-              meta: `${c.status} — junction ${shortId(c.junction_id)}`,
+              meta: `${c.status} — signal command`,
               tone: timelineTone(c.status),
             }))}
           />

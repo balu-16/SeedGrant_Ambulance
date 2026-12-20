@@ -82,8 +82,3 @@ export function fmtValue(v: unknown): string {
   if (typeof v === "number" || typeof v === "boolean") return String(v);
   return JSON.stringify(v);
 }
-
-/** Shorten a UUID-ish id for labels ("3f9c2ab1-…" → "3f9c2ab1…"). */
-export function shortId(id: string): string {
-  return id.length > 8 ? `${id.slice(0, 8)}…` : id;
-}

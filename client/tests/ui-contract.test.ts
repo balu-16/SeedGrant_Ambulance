@@ -23,6 +23,7 @@ test("profile payload is full-object: partial patch never wipes fields", () => {
   assert.deepEqual(buildProfilePayload(current, { phone: "+91 91111 11111" }), {
     ...current,
     phone: "+91 91111 11111",
+    hospital_id: null,
   });
   // Explicit empty string in the patch is respected (deliberate clear).
   assert.equal(buildProfilePayload(current, { region: "" }).region, "");

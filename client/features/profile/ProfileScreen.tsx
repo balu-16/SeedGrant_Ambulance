@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Linking, Pressable, StyleSheet, Switch, View } from "react-native";
 import { AmbulanceMark, Heartbeat } from "@/components/Artwork";
+import { HospitalPicker } from "@/components/HospitalPicker";
+import { backendHospitals } from "@/services/emergency";
 import {
   Avatar,
   Badge,
@@ -61,6 +63,7 @@ type Dialog =
   | "help"
   | "logout"
   | "contacts"
+  | "hospital"
   | null;
 /** Backend account row — visible only when logged in against the real API. */
 function BackendAccount() {
@@ -607,6 +610,10 @@ export default function ProfileScreen() {
   // Saved emergency contacts — null until loaded from the backend, so the
   // card stays invisible when the contacts backend is unreachable.
   const [contacts, setContacts] = useState<EmergencyContact[] | null>(null);
+  const [hospitalOptions, setHospitalOptions] = useState<Awaited<
+    ReturnType<typeof backendHospitals>
+  > | null>(null);
+  const [hospitalMsg, setHospitalMsg] = useState("");
   // Hydrate identity from backend truth when linked.
   useEffect(() => {
     let cancelled = false;
@@ -622,6 +629,7 @@ export default function ProfileScreen() {
           phone: string;
           region: string;
           hospital: string;
+          hospital_id?: string | null;
           control_center: string;
         } | null = null;
         try {
@@ -645,6 +653,8 @@ export default function ProfileScreen() {
                 controlCenter: prof.control_center || ambulance.controlCenter,
               },
             });
+          const hid = prof.hospital_id ?? amb?.hospital_id;
+          if (hid) dispatch({ type: "ambulance", patch: { hospitalId: hid } });
         }
         dispatch({ type: "driver", patch: { email: me.email } });
         if (amb)
@@ -678,6 +688,22 @@ export default function ProfileScreen() {
       cancelled = true;
     };
   }, []);
+  // Load the hospital registry the first time the picker opens.
+  useEffect(() => {
+    if (dialog !== "hospital" || hospitalOptions !== null) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await backendHospitals();
+        if (!cancelled) setHospitalOptions(list);
+      } catch {
+        if (!cancelled) setHospitalOptions([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [dialog, hospitalOptions]);
   const titles = {
     driver: "Edit Driver Details",
     ambulance: "Edit Ambulance Details",
@@ -686,6 +712,7 @@ export default function ProfileScreen() {
     help: "Help & Support",
     logout: "Logout",
     contacts: "Emergency Contacts",
+    hospital: "Assigned Hospital",
   };
   /** Delete one saved contact on the backend, then drop it from the card. */
   function removeContact(id: string) {
@@ -696,6 +723,20 @@ export default function ProfileScreen() {
         ),
       )
       .catch(() => undefined);
+  }
+  /** Pick the assigned hospital: update store + persist to the profile. */
+  async function pickHospital(h: { id: string; name: string }) {
+    setHospitalMsg("");
+    dispatch({
+      type: "ambulance",
+      patch: { hospital: h.name, hospitalId: h.id },
+    });
+    try {
+      await apiUpdateProfile({ hospital_id: h.id, hospital: h.name });
+      setDialog(null);
+    } catch {
+      setHospitalMsg("Couldn't save. Please try again.");
+    }
   }
   async function logout() {
     // End the backend emergency session (if any) BEFORE revoking tokens so
@@ -759,9 +800,6 @@ export default function ProfileScreen() {
               {driver.name}
             </Txt>
             <Txt style={{ fontSize: 13, lineHeight: 17 }}>Ambulance Driver</Txt>
-            <Txt muted style={{ fontSize: 11, lineHeight: 16 }}>
-              Account ID: {driver.id}
-            </Txt>
             <Badge label="Verified Driver" />
           </View>
           <View style={s.bannerArt}>
@@ -844,12 +882,17 @@ export default function ProfileScreen() {
           label="Vehicle Number"
           value={ambulance.vehicleNumber}
         />
-        <Detail icon="card-text" label="Ambulance ID" value={ambulance.id} />
-        <Detail
-          icon="hospital-building"
-          label="Assigned Hospital"
-          value={ambulance.hospital}
-        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Change assigned hospital"
+          onPress={() => setDialog("hospital")}
+        >
+          <Detail
+            icon="hospital-building"
+            label="Assigned Hospital"
+            value={ambulance.hospital}
+          />
+        </Pressable>
         <Detail
           icon="broadcast"
           label="Control Center"
@@ -933,6 +976,29 @@ export default function ProfileScreen() {
             kind={dialog}
             onClose={() => setDialog(null)}
           />
+        )}
+        {dialog === "hospital" && (
+          <>
+            {hospitalOptions === null ? (
+              <Txt muted>Loading hospitals…</Txt>
+            ) : hospitalOptions.length === 0 ? (
+              <Txt muted>
+                Hospital list unavailable right now. Your assigned hospital
+                stays: {ambulance.hospital || "none"}
+              </Txt>
+            ) : (
+              <HospitalPicker
+                hospitals={hospitalOptions}
+                selectedId={state.ambulance.hospitalId}
+                onPick={(h) => void pickHospital(h)}
+              />
+            )}
+            {hospitalMsg ? (
+              <Txt style={{ color: c.red, fontWeight: "600" }}>
+                {hospitalMsg}
+              </Txt>
+            ) : null}
+          </>
         )}
         {dialog === "settings" && (
           <>

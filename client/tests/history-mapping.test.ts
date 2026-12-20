@@ -40,6 +40,6 @@ test("cancelled and timed-out rows keep distinct terminal statuses", () => {
 test("a missing hospital falls back to the display default", () => {
   assert.equal(
     mapHistoryItem({ ...base, hospital: null }).hospital,
-    "Unnamed hospital",
+    "Hospital not recorded",
   );
 });

@@ -35,7 +35,6 @@ import {
   errMsg,
   fmtDate,
   generatePassword,
-  shortId,
 } from "@/pages/admin/shared";
 import {
   CheckRow,
@@ -150,7 +149,7 @@ export function UsersPage() {
       key: "hospital",
       header: "Hospital",
       render: (u) =>
-        u.hospital_id ? (hospitals.data?.find((h) => h.id === u.hospital_id)?.name ?? shortId(u.hospital_id)) : "—",
+        u.hospital_id ? (hospitals.data?.find((h) => h.id === u.hospital_id)?.name ?? "—") : "—",
     },
     {
       key: "junctions",

@@ -342,6 +342,7 @@ export interface BackendProfile {
   phone: string;
   region: string;
   hospital: string;
+  hospital_id?: string | null;
   control_center: string;
 }
 
@@ -363,6 +364,7 @@ export async function apiUpdateProfile(
     phone: patch.phone ?? base.phone ?? "",
     region: patch.region ?? base.region ?? "",
     hospital: patch.hospital ?? base.hospital ?? "",
+    hospital_id: patch.hospital_id ?? base.hospital_id ?? null,
     control_center: patch.control_center ?? base.control_center ?? "",
   };
   return request<BackendProfile>("/auth/profile", {
@@ -384,6 +386,7 @@ export function buildProfilePayload(
     phone: patch.phone ?? current.phone ?? "",
     region: patch.region ?? current.region ?? "",
     hospital: patch.hospital ?? current.hospital ?? "",
+    hospital_id: patch.hospital_id ?? current.hospital_id ?? null,
     control_center: patch.control_center ?? current.control_center ?? "",
   };
 }
@@ -394,6 +397,7 @@ export interface BackendAmbulance {
   id: string;
   vehicle_no: string;
   driver_id: string | null;
+  hospital_id: string | null;
 }
 
 export async function apiMyAmbulance(): Promise<BackendAmbulance> {

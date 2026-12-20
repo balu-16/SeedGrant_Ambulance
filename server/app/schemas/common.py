@@ -174,6 +174,10 @@ class GpsIn(BaseModel):
 class StartEmergencyIn(BaseModel):
     ambulance_id: uuid.UUID
     hospital: str = Field(default="", max_length=256)
+    # Picked from the registry by id (driver app hospital picker); the
+    # server resolves the canonical destination from it (see
+    # emergency_service.start_session). Absent on older clients.
+    hospital_id: uuid.UUID | None = None
 
 
 class ProfileIn(BaseModel):
@@ -181,6 +185,7 @@ class ProfileIn(BaseModel):
     phone: str = Field(default="", max_length=32)
     region: str = Field(default="", max_length=128)
     hospital: str = Field(default="", max_length=256)
+    hospital_id: uuid.UUID | None = None
     control_center: str = Field(default="", max_length=256)
 
 

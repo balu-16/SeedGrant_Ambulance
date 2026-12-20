@@ -3,6 +3,15 @@
 # /dev/videoN numbers on THAT Pi (verify with v4l2-ctl --list-devices).
 # OPERATOR: set roi + counting_line per camera for production counting —
 # empty [] means whole-frame counting (less accurate, by design fallback).
+#
+# Where junction IDs come from: the admin creates each junction in the
+# web portal (Junctions page) — the server assigns its id there. At Pi
+# install time the operator copies that id (and an API key) into the Pi's
+# .env as JUNCTION_ID. The Pi never invents ids: it presents the
+# provisioned JUNCTION_ID on every MQTT/API call, and the server matches
+# priority commands to the junction by that same provisioned id. The
+# BENZ-CIRCLE key below is only the local config-block name the Pi uses
+# to find its cameras/settings.
 junctions:
   BENZ-CIRCLE:
     cameras:

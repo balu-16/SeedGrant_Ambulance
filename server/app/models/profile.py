@@ -20,6 +20,12 @@ class DriverProfile(Base):
     phone: Mapped[str] = mapped_column(String(32), default="")
     region: Mapped[str] = mapped_column(String(128), default="")
     hospital: Mapped[str] = mapped_column(String(256), default="")
+    hospital_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("hospitals.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     control_center: Mapped[str] = mapped_column(String(256), default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

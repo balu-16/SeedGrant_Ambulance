@@ -76,7 +76,10 @@ def ensure_owner(session: EmergencySession, user) -> None:
         raise Forbidden("Not your emergency session")
 
 
-async def start_session(db, ambulance, user, hospital: str | None = None) -> EmergencySession:
+async def start_session(
+    db, ambulance, user, hospital: str | None = None, hospital_id=None,
+    assigned_hospital=None,
+) -> EmergencySession:
     # Lock the ambulance row first: the hospital-transfer guard in the
     # ambulance PATCH handler takes the same lock, so a concurrent
     # start-emergency + hospital-reassignment cannot create inconsistent
@@ -118,15 +121,62 @@ async def start_session(db, ambulance, user, hospital: str | None = None) -> Eme
         apply_timeouts(driver_active)
         if driver_active.status in ACTIVE_SESSION_STATUSES:
             raise Conflict("Driver already has an active emergency session")
+    # Destination hospital resolution (picked id > normalized name match >
+    # ambulance's predefined hospital) so every session snapshots a
+    # canonical hospital even when the client sends nothing. Previously
+    # the client-sent free-text string was stored verbatim (often empty),
+    # producing unnamed sessions with no route.
+    from sqlalchemy import func as _func
+
+    from app.models.hospital import Hospital
+
+    async def _fetch_hospital(stmt):
+        res = await db.execute(stmt)
+        row = res.scalar_one_or_none()
+        res.close()
+        return row
+
+    resolved_hospital = None
+    if hospital_id is not None:
+        resolved_hospital = await _fetch_hospital(
+            select(Hospital).where(Hospital.id == hospital_id)
+        )
+        if resolved_hospital is None:
+            raise NotFound("Hospital not found")
+    if resolved_hospital is None and hospital and hospital.strip():
+        resolved_hospital = await _fetch_hospital(
+            select(Hospital).where(
+                _func.lower(Hospital.name) == hospital.strip().lower()
+            )
+        )
+    if resolved_hospital is None and ambulance.hospital_id:
+        # Endpoint pre-joined the assigned hospital (no extra query);
+        # direct service callers without it fall back to one lookup.
+        resolved_hospital = (
+            assigned_hospital
+            if assigned_hospital is not None
+            else await _fetch_hospital(
+                select(Hospital).where(Hospital.id == ambulance.hospital_id)
+            )
+        )
+    hospital_name = (
+        resolved_hospital.name
+        if resolved_hospital is not None
+        else (hospital.strip() if hospital and hospital.strip() else None)
+    )
+    owner_hospital_id = (
+        resolved_hospital.id if resolved_hospital is not None else ambulance.hospital_id
+    )
     s = EmergencySession(
         ambulance_id=ambulance.id,
         driver_id=driver_lookup,
         status="ACTIVE",
-        hospital=hospital or None,
-        # Ownership snapshot (plan §4.2): the ambulance's hospital AT SESSION
-        # START. Later transfers never move old records; pre-migration rows and
-        # hospital-less ambulances stay NULL (admin-only visibility).
-        owner_hospital_id=ambulance.hospital_id,
+        hospital=hospital_name,
+        # Destination snapshot at session start: the picked hospital when
+        # the driver chose one, else the ambulance's predefined hospital.
+        # Later transfers never move old records; hospital-less ambulances
+        # with a free-text-only destination stay NULL (admin-only visibility).
+        owner_hospital_id=owner_hospital_id,
     )
     db.add(s)
     try:

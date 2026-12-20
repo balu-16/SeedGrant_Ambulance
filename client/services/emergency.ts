@@ -477,7 +477,7 @@ export function mapHistoryItem(item: BackendHistoryItem): EmergencySession {
         ? parsedEndedAt
         : startedAt
       : undefined,
-    hospital: item.hospital || "Unnamed hospital",
+    hospital: item.hospital || "Hospital not recorded",
     distanceKm:
       typeof item.distance_m === "number" && Number.isFinite(item.distance_m)
         ? Math.round((item.distance_m / 1000) * 100) / 100

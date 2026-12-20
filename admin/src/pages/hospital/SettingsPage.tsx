@@ -108,7 +108,6 @@ export function HospitalSettingsPage() {
               ? `${hospital.latitude.toFixed(5)}, ${hospital.longitude.toFixed(5)}`
               : "—",
         },
-        { label: "Hospital ID", value: hospital.id },
       ]
     : [];
 

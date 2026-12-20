@@ -14,7 +14,7 @@ import { createJunction, deleteJunction, getJunction, listJunctions, overrideJun
 import type { JunctionApproach, JunctionSummary, OverrideResult } from "@/types/portal";
 import { ApiError } from "@/services/api";
 import { Badge, Card, ConfirmDialog, Drawer, Empty, Field, PageHeader, Table, Txt, type TableColumn } from "@/components/ui";
-import { errMsg, shortId, timelineTone } from "@/pages/admin/shared";
+import { errMsg, timelineTone } from "@/pages/admin/shared";
 import {
   ErrorCard,
   LoadingBlock,
@@ -51,15 +51,6 @@ export function JunctionsPage() {
           {j.latitude != null && j.longitude != null
             ? `${j.latitude.toFixed(5)}, ${j.longitude.toFixed(5)}`
             : "—"}
-        </Txt>
-      ),
-    },
-    {
-      key: "id",
-      header: "ID",
-      render: (j) => (
-        <Txt muted className="admin-mono">
-          {shortId(j.id)}
         </Txt>
       ),
     },
@@ -344,8 +335,7 @@ function JunctionConsole({ junction }: { junction: JunctionSummary }) {
                     </Txt>
                     {r.command && (
                       <Txt muted className="timeline-meta admin-mono">
-                        attempt {r.command.attempt} · {r.command.status} ·
-                        correlation {shortId(r.command.correlation_id)}
+                        attempt {r.command.attempt} · {r.command.status}
                       </Txt>
                     )}
                     {r.delivery && (
